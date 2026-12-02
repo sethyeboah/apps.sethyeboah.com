@@ -8,39 +8,23 @@ import type { TickerFeedCategory, TickerFeedItem } from '@/app/api/stock-ticker-
  */
 interface StockNewsTickerBarProps {
   /**
-   * Optional callback invoked when the user clicks a stock ticker badge in the bar
+   * Optional callback invoked when the user clicks a stock ticker rectangle in the bar
    * so the parent page can highlight or open that stock's detail modal.
    */
   onSelectSymbol?: (symbol: string) => void;
 }
 
 /**
- * Visual configuration for each alternating feed category badge.
- * Allows easy inspection and color adjustments during debugging.
+ * Human-readable labels for each alternating news type shown inside the white rectangle badge.
  */
-const CATEGORY_BADGE_CONFIG: Record<
-  TickerFeedCategory,
-  {
-    label: string;
-    badgeClassName: string;
-  }
-> = {
-  news: {
-    label: 'NEWS',
-    badgeClassName: 'bg-sky-500/15 text-sky-400 border-sky-500/30',
-  },
-  earnings: {
-    label: 'EARNINGS',
-    badgeClassName: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
-  },
-  insider: {
-    label: 'INSIDER',
-    badgeClassName: 'bg-amber-500/15 text-amber-400 border-amber-500/30',
-  },
+const CATEGORY_DISPLAY_LABELS: Record<TickerFeedCategory, string> = {
+  news: 'NEWS',
+  earnings: 'EARNINGS',
+  insider: 'INSIDER',
 };
 
 // Scrolling speed in pixels per second (from right to left)
-const SCROLL_SPEED_PIXELS_PER_SECOND = 55;
+const SCROLL_SPEED_PIXELS_PER_SECOND = 50;
 
 // How often (in milliseconds) to fetch fresh financial information for the stocks list
 const FEED_REFRESH_INTERVAL_MS = 60_000;
@@ -51,8 +35,10 @@ const FEED_REFRESH_INTERVAL_MS = 60_000;
  * Single-line horizontal ticker bar rendered between the page header and the bubble canvas.
  * - Fetches live news, earnings reports, and insider trading news for stocks in the stocks list.
  * - Strictly alternates items across: News -> Earnings -> Insider -> News -> Earnings -> Insider.
+ * - Uses white text across all elements, white rectangle borders around news types and stock tickers,
+ *   and generous spacing between each news item for easy reading.
  * - Endlessly scrolls text from right to left using requestAnimationFrame and a duplicated track.
- * - Pauses smoothly on mouse hover so users can read or click any ticker/headline.
+ * - Pauses smoothly on mouse hover so users can read or click any ticker or headline.
  */
 export default function StockNewsTickerBar({ onSelectSymbol }: StockNewsTickerBarProps) {
   // Alternating list of financial feed items shown in the bar
@@ -179,62 +165,67 @@ export default function StockNewsTickerBar({ onSelectSymbol }: StockNewsTickerBa
   }, [tickerFeedItems]);
 
   /**
-   * Renders a single ticker item (Category Badge + Stock Symbol + Headline + Date).
+   * Renders one complete ticker news entry:
+   * [NEWS TYPE] [TICKER] Headline text (Date) + generous right margin spacer before next news item.
    */
   const renderTickerFeedItem = (item: TickerFeedItem, copyKeyPrefix: string) => {
-    const categoryBadge = CATEGORY_BADGE_CONFIG[item.category];
+    const newsTypeLabel = CATEGORY_DISPLAY_LABELS[item.category];
 
     return (
-      <div
+      <article
         key={`${copyKeyPrefix}-${item.id}`}
         data-feed-category={item.category}
         data-stock-symbol={item.symbol}
-        className="inline-flex items-center gap-2 px-4 text-xs leading-none shrink-0"
+        // `mr-12` adds clear horizontal space between each news item (including across the loop seam)
+        className="inline-flex items-center gap-3 mr-12 text-[13px] leading-none text-white shrink-0"
       >
-        {/* Category indicator pill: NEWS, EARNINGS, or INSIDER */}
+        {/* News Type Box: Crisp white rectangle border around NEWS / EARNINGS / INSIDER */}
         <span
-          className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold tracking-wider uppercase ${categoryBadge.badgeClassName}`}
+          data-element="news-type-box"
+          className="px-2 py-1 border border-white rounded-none text-[11px] font-semibold tracking-wider uppercase text-white bg-black"
         >
-          {categoryBadge.label}
+          {newsTypeLabel}
         </span>
 
-        {/* Clickable stock ticker symbol */}
+        {/* Stock Ticker Box: Crisp white rectangle border around the stock ticker symbol */}
         <button
           type="button"
+          data-element="stock-ticker-box"
           onClick={() => onSelectSymbol?.(item.symbol)}
-          className="font-mono font-semibold text-white hover:text-emerald-400 transition-colors cursor-pointer"
+          className="px-2 py-1 border border-white rounded-none font-mono text-xs font-bold tracking-wider text-white bg-black hover:bg-white hover:text-black transition-colors cursor-pointer"
           title={`View ${item.companyName} (${item.symbol}) details`}
         >
           {item.symbol}
         </button>
 
-        {/* Financial headline or report summary (clickable link if URL exists) */}
+        {/* Financial Headline or Report Summary (all text rendered in white for high contrast) */}
         {item.url ? (
           <a
             href={item.url}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-gray-300 hover:text-white hover:underline transition-colors"
+            data-element="news-headline-link"
+            className="text-white tracking-wide hover:underline"
             title={`${item.source}${item.dateLabel ? ` • ${item.dateLabel}` : ''}`}
           >
             {item.headline}
           </a>
         ) : (
-          <span className="text-gray-300">{item.headline}</span>
-        )}
-
-        {/* Optional short date label */}
-        {item.dateLabel && (
-          <span className="text-[10px] font-mono text-gray-500">
-            ({item.dateLabel})
+          <span data-element="news-headline-text" className="text-white tracking-wide">
+            {item.headline}
           </span>
         )}
 
-        {/* Visual separator dot between ticker items */}
-        <span className="text-gray-700 pl-2 select-none" aria-hidden="true">
-          •
-        </span>
-      </div>
+        {/* Publication or Filing Date Label (rendered in white) */}
+        {item.dateLabel && (
+          <span
+            data-element="news-date-label"
+            className="text-xs font-mono text-white tracking-normal"
+          >
+            ({item.dateLabel})
+          </span>
+        )}
+      </article>
     );
   };
 
@@ -244,21 +235,21 @@ export default function StockNewsTickerBar({ onSelectSymbol }: StockNewsTickerBa
       aria-label="Live stocks news, earnings reports, and insider trading feed"
       onMouseEnter={() => setIsHoverPaused(true)}
       onMouseLeave={() => setIsHoverPaused(false)}
-      className="w-full h-9 bg-gray-950 border-b border-gray-800 flex items-center overflow-hidden shrink-0 select-none z-10"
+      className="w-full h-10 bg-black border-b border-gray-800 flex items-center overflow-hidden shrink-0 select-none z-10"
     >
-      {/* Left-hand Fixed Label Badge */}
+      {/* Left-hand Fixed Status Label (all text in white) */}
       <div
         id="ticker-bar-status-badge"
-        className="h-full px-3 bg-black border-r border-gray-800 flex items-center gap-2 shrink-0 z-10"
+        className="h-full px-3.5 bg-black border-r border-gray-800 flex items-center gap-2 shrink-0 z-10"
         title="Alternating live feed: News • Earnings Reports • Insider Trading (hover bar to pause)"
       >
         <span
-          className={`w-1.5 h-1.5 rounded-full ${
+          className={`w-2 h-2 rounded-full ${
             isHoverPaused ? 'bg-amber-400' : 'bg-emerald-400 animate-pulse'
           }`}
           aria-hidden="true"
         />
-        <span className="text-[10px] font-semibold uppercase tracking-widest text-gray-300 whitespace-nowrap">
+        <span className="text-[11px] font-semibold uppercase tracking-widest text-white whitespace-nowrap">
           {isHoverPaused ? 'Paused' : 'Live Feed'}
         </span>
       </div>
@@ -268,21 +259,21 @@ export default function StockNewsTickerBar({ onSelectSymbol }: StockNewsTickerBa
         id="ticker-scroll-viewport"
         className="relative flex-1 h-full overflow-hidden flex items-center"
       >
-        {/* Loading State */}
+        {/* Loading State (white text) */}
         {isLoadingFeed && tickerFeedItems.length === 0 && (
           <div
             id="ticker-loading-message"
-            className="px-4 text-xs text-gray-500 whitespace-nowrap animate-pulse"
+            className="px-4 text-sm text-white whitespace-nowrap animate-pulse"
           >
             Loading stock news, earnings reports, and insider trading feeds...
           </div>
         )}
 
-        {/* Error / Empty State */}
+        {/* Error / Empty State (white text) */}
         {!isLoadingFeed && tickerFeedItems.length === 0 && feedErrorMessage && (
           <div
             id="ticker-error-message"
-            className="px-4 text-xs text-gray-500 whitespace-nowrap"
+            className="px-4 text-sm text-white whitespace-nowrap"
           >
             {feedErrorMessage}
           </div>
