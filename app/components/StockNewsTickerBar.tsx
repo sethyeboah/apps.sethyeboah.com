@@ -23,6 +23,16 @@ const CATEGORY_DISPLAY_LABELS: Record<TickerFeedCategory, string> = {
   insider: 'INSIDER',
 };
 
+/**
+ * Badge label for upcoming (future-dated) earnings events.
+ */
+const UPCOMING_BADGE_LABEL = 'UPCOMING';
+
+/**
+ * Color scheme for the upcoming badge - distinct amber/orange to stand out from category badges.
+ */
+const UPCOMING_BADGE_STYLE = 'bg-amber-500 text-black border-amber-500';
+
 // Scrolling speed in pixels per second (from right to left)
 const SCROLL_SPEED_PIXELS_PER_SECOND = 50;
 
@@ -170,12 +180,14 @@ export default function StockNewsTickerBar({ onSelectSymbol }: StockNewsTickerBa
    */
   const renderTickerFeedItem = (item: TickerFeedItem, copyKeyPrefix: string) => {
     const newsTypeLabel = CATEGORY_DISPLAY_LABELS[item.category];
+    const showUpcomingBadge = item.isUpcoming === true;
 
     return (
       <article
         key={`${copyKeyPrefix}-${item.id}`}
         data-feed-category={item.category}
         data-stock-symbol={item.symbol}
+        data-is-upcoming={showUpcomingBadge ? 'true' : 'false'}
         // `mr-12` adds clear horizontal space between each news item (including across the loop seam)
         className="inline-flex items-center gap-3 mr-12 text-[13px] leading-none text-white shrink-0"
       >
@@ -186,6 +198,17 @@ export default function StockNewsTickerBar({ onSelectSymbol }: StockNewsTickerBa
         >
           {newsTypeLabel}
         </span>
+
+        {/* Upcoming Badge: Amber badge for future-dated earnings events (only shown when isUpcoming=true) */}
+        {showUpcomingBadge && (
+          <span
+            data-element="upcoming-badge"
+            className={`px-2 py-1 border rounded-none text-[11px] font-semibold tracking-wider uppercase ${UPCOMING_BADGE_STYLE}`}
+            title="Upcoming earnings event"
+          >
+            {UPCOMING_BADGE_LABEL}
+          </span>
+        )}
 
         {/* Stock Ticker Box: Crisp white rectangle border around the stock ticker symbol */}
         <button

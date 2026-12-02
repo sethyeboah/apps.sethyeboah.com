@@ -12,6 +12,7 @@ export type TickerFeedCategory = 'news' | 'earnings' | 'insider';
 /**
  * Normalized item returned to the StockNewsTickerBar UI component.
  * Keeping every field explicit makes debugging API responses straightforward.
+ * Added isUpcoming flag to identify future-dated earnings events for "Upcoming" badge display.
  */
 export interface TickerFeedItem {
   id: string;
@@ -23,6 +24,37 @@ export interface TickerFeedItem {
   source: string;
   url: string;
   sortTimestamp: number;
+  isUpcoming: boolean; // True for future-dated earnings (upcoming week)
+}
+
+/**
+ * Calculate the date range boundaries for filtering feed items.
+ * Returns [pastWeekStartMs, upcomingWeekEndMs] in epoch milliseconds.
+ * - Past week: 7 days ago from now
+ * - Upcoming week: 7 days from now
+ */
+function getFeedDateRange(): [number, number] {
+  const now = new Date();
+  const pastWeekStart = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+  const upcomingWeekEnd = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+  return [pastWeekStart.getTime(), upcomingWeekEnd.getTime()];
+}
+
+/**
+ * Check if a timestamp falls within the allowed feed date range (past week to upcoming week).
+ */
+function isWithinFeedDateRange(timestampMs: number): boolean {
+  const [rangeStart, rangeEnd] = getFeedDateRange();
+  return timestampMs >= rangeStart && timestampMs <= rangeEnd;
+}
+
+/**
+ * Check if a timestamp represents a future date (upcoming event).
+ * Used to flag earnings calendar items for the "Upcoming" badge.
+ */
+function isUpcomingEvent(timestampMs: number): boolean {
+  const now = Date.now();
+  return timestampMs > now;
 }
 
 const STOCK_SYMBOL_SET = new Set<string>(SP500_SYMBOLS);
@@ -84,6 +116,7 @@ function getRotatingSymbolBatch(batchIndex: number, batchSize = 12): string[] {
 
 /**
  * 1. Fetch latest stock news from Alpaca News API for symbols in SP500_SYMBOLS.
+ * Filters results to only include articles from the past week to upcoming week.
  */
 async function fetchAlpacaNewsForStocks(): Promise<TickerFeedItem[]> {
   const apiKey = process.env.NEXT_PUBLIC_ALPACA_API_KEY;
@@ -122,6 +155,11 @@ async function fetchAlpacaNewsForStocks(): Promise<TickerFeedItem[]> {
       const matchedSymbol = articleSymbols.find((sym) => STOCK_SYMBOL_SET.has(sym));
       if (!matchedSymbol || !article.headline) continue;
 
+      const articleTimestamp = parseFlexibleDate(article.created_at);
+      
+      // Filter: only include news within the past week to upcoming week range
+      if (!isWithinFeedDateRange(articleTimestamp)) continue;
+
       newsItems.push({
         id: `news-${article.id ?? matchedSymbol}-${newsItems.length}`,
         category: 'news',
@@ -131,7 +169,8 @@ async function fetchAlpacaNewsForStocks(): Promise<TickerFeedItem[]> {
         dateLabel: formatShortTimestamp(article.created_at),
         source: article.source || 'Alpaca News',
         url: article.url || '',
-        sortTimestamp: parseFlexibleDate(article.created_at),
+        sortTimestamp: articleTimestamp,
+        isUpcoming: false, // News articles are never "upcoming" - they're already published
       });
     }
 
@@ -143,12 +182,21 @@ async function fetchAlpacaNewsForStocks(): Promise<TickerFeedItem[]> {
 }
 
 /**
- * 2a. Fetch Nasdaq Earnings Calendar for today & yesterday, filtered to SP500_SYMBOLS.
+ * 2a. Fetch Nasdaq Earnings Calendar for the past week through upcoming week,
+ * filtered to SP500_SYMBOLS. Includes both historical and upcoming earnings.
  */
 async function fetchNasdaqEarningsCalendar(): Promise<TickerFeedItem[]> {
-  const today = new Date();
-  const yesterday = new Date(today.getTime() - 24 * 60 * 60 * 1000);
-  const datesToCheck = [formatIsoDate(today), formatIsoDate(yesterday)];
+  const now = new Date();
+  const pastWeekStart = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+  const upcomingWeekEnd = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+  
+  // Generate date strings for each day in the range (past week to upcoming week)
+  const datesToCheck: string[] = [];
+  const currentCheckDate = new Date(pastWeekStart);
+  while (currentCheckDate <= upcomingWeekEnd) {
+    datesToCheck.push(formatIsoDate(currentCheckDate));
+    currentCheckDate.setDate(currentCheckDate.getDate() + 1);
+  }
 
   const calendarResults = await Promise.allSettled(
     datesToCheck.map(async (dateStr) => {
@@ -175,6 +223,14 @@ async function fetchNasdaqEarningsCalendar(): Promise<TickerFeedItem[]> {
         const forecastText = row.epsForecast ? `Est. EPS ${row.epsForecast}` : 'Earnings Scheduled';
         const quarterText = row.fiscalQuarterEnding ? ` (${row.fiscalQuarterEnding})` : '';
 
+        const earningsTimestamp = parseFlexibleDate(dateStr);
+        
+        // Filter: only include earnings within the past week to upcoming week range
+        if (!isWithinFeedDateRange(earningsTimestamp)) continue;
+        
+        // Flag as upcoming if the earnings date is in the future
+        const isUpcoming = isUpcomingEvent(earningsTimestamp);
+
         matchedItems.push({
           id: `earnings-cal-${symbol}-${dateStr}`,
           category: 'earnings',
@@ -184,7 +240,8 @@ async function fetchNasdaqEarningsCalendar(): Promise<TickerFeedItem[]> {
           dateLabel: dateStr,
           source: 'Nasdaq Earnings',
           url: `https://www.nasdaq.com/market-activity/stocks/${symbol.toLowerCase()}/earnings`,
-          sortTimestamp: parseFlexibleDate(dateStr),
+          sortTimestamp: earningsTimestamp,
+          isUpcoming,
         });
       }
 
@@ -197,6 +254,8 @@ async function fetchNasdaqEarningsCalendar(): Promise<TickerFeedItem[]> {
 
 /**
  * 2b. Fetch recent Earnings Surprise reports for a set of symbols from Nasdaq.
+ * Filters results to only include reports from the past week to upcoming week.
+ * These are always historical (reported) earnings, so isUpcoming is always false.
  */
 async function fetchNasdaqEarningsSurprises(symbols: string[]): Promise<TickerFeedItem[]> {
   const results = await Promise.allSettled(
@@ -220,6 +279,11 @@ async function fetchNasdaqEarningsSurprises(symbols: string[]): Promise<TickerFe
       const epsEstimate = latestRow.consensusForecast ? `$${latestRow.consensusForecast}` : 'N/A';
       const quarter = latestRow.fiscalQtrEnd ? `${latestRow.fiscalQtrEnd} ` : '';
 
+      const reportedTimestamp = parseFlexibleDate(latestRow.dateReported);
+      
+      // Filter: only include earnings surprises within the past week to upcoming week range
+      if (!isWithinFeedDateRange(reportedTimestamp)) return null;
+
       return {
         id: `earnings-rep-${symbol}-${latestRow.dateReported || 'latest'}`,
         category: 'earnings',
@@ -229,7 +293,8 @@ async function fetchNasdaqEarningsSurprises(symbols: string[]): Promise<TickerFe
         dateLabel: latestRow.dateReported || '',
         source: 'Nasdaq Earnings',
         url: `https://www.nasdaq.com/market-activity/stocks/${symbol.toLowerCase()}/earnings`,
-        sortTimestamp: parseFlexibleDate(latestRow.dateReported),
+        sortTimestamp: reportedTimestamp,
+        isUpcoming: false, // Reported earnings are never upcoming
       };
     })
   );
@@ -242,6 +307,8 @@ async function fetchNasdaqEarningsSurprises(symbols: string[]): Promise<TickerFe
 
 /**
  * 3. Fetch recent Insider Trading filings for a set of symbols from Nasdaq.
+ * Filters results to only include filings from the past week to upcoming week.
+ * These are always historical filings, so isUpcoming is always false.
  */
 async function fetchNasdaqInsiderTrades(symbols: string[]): Promise<TickerFeedItem[]> {
   const results = await Promise.allSettled(
@@ -260,15 +327,21 @@ async function fetchNasdaqInsiderTrades(symbols: string[]): Promise<TickerFeedIt
       const pricedRows = rows.filter((r) => r.lastPrice && r.lastPrice !== '$0.00');
       const selectedRows = (pricedRows.length > 0 ? pricedRows : rows).slice(0, 2);
 
-      return selectedRows.map((row, index) => {
+      const insiderItems: TickerFeedItem[] = [];
+      for (const row of selectedRows) {
         const insiderName = String(row.insider || 'Insider').trim();
         const relation = row.relation ? ` (${row.relation})` : '';
         const action = String(row.transactionType || 'Trade').trim();
         const shares = row.sharesTraded ? `${row.sharesTraded} shares` : '';
         const pricePart = row.lastPrice && row.lastPrice !== '$0.00' ? ` @ ${row.lastPrice}` : '';
 
-        return {
-          id: `insider-${symbol}-${row.lastDate || 'recent'}-${index}`,
+        const filingTimestamp = parseFlexibleDate(row.lastDate);
+        
+        // Filter: only include insider trades within the past week to upcoming week range
+        if (!isWithinFeedDateRange(filingTimestamp)) continue;
+
+        insiderItems.push({
+          id: `insider-${symbol}-${row.lastDate || 'recent'}-${insiderItems.length}`,
           category: 'insider',
           symbol,
           companyName: SYMBOL_NAMES[symbol] || symbol,
@@ -278,9 +351,11 @@ async function fetchNasdaqInsiderTrades(symbols: string[]): Promise<TickerFeedIt
           url: row.url
             ? `https://www.nasdaq.com${row.url}`
             : `https://www.nasdaq.com/market-activity/stocks/${symbol.toLowerCase()}/insider-activity`,
-          sortTimestamp: parseFlexibleDate(row.lastDate),
-        };
-      });
+          sortTimestamp: filingTimestamp,
+          isUpcoming: false, // Insider filings are never upcoming
+        });
+      }
+      return insiderItems;
     })
   );
 
