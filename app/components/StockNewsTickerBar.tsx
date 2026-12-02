@@ -1,0 +1,320 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { TickerFeedCategory, TickerFeedItem } from '@/app/api/stock-ticker-feed/route';
+
+/**
+ * Props accepted by the StockNewsTickerBar component.
+ */
+interface StockNewsTickerBarProps {
+  /**
+   * Optional callback invoked when the user clicks a stock ticker badge in the bar
+   * so the parent page can highlight or open that stock's detail modal.
+   */
+  onSelectSymbol?: (symbol: string) => void;
+}
+
+/**
+ * Visual configuration for each alternating feed category badge.
+ * Allows easy inspection and color adjustments during debugging.
+ */
+const CATEGORY_BADGE_CONFIG: Record<
+  TickerFeedCategory,
+  {
+    label: string;
+    badgeClassName: string;
+  }
+> = {
+  news: {
+    label: 'NEWS',
+    badgeClassName: 'bg-sky-500/15 text-sky-400 border-sky-500/30',
+  },
+  earnings: {
+    label: 'EARNINGS',
+    badgeClassName: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
+  },
+  insider: {
+    label: 'INSIDER',
+    badgeClassName: 'bg-amber-500/15 text-amber-400 border-amber-500/30',
+  },
+};
+
+// Scrolling speed in pixels per second (from right to left)
+const SCROLL_SPEED_PIXELS_PER_SECOND = 55;
+
+// How often (in milliseconds) to fetch fresh financial information for the stocks list
+const FEED_REFRESH_INTERVAL_MS = 60_000;
+
+/**
+ * StockNewsTickerBar
+ *
+ * Single-line horizontal ticker bar rendered between the page header and the bubble canvas.
+ * - Fetches live news, earnings reports, and insider trading news for stocks in the stocks list.
+ * - Strictly alternates items across: News -> Earnings -> Insider -> News -> Earnings -> Insider.
+ * - Endlessly scrolls text from right to left using requestAnimationFrame and a duplicated track.
+ * - Pauses smoothly on mouse hover so users can read or click any ticker/headline.
+ */
+export default function StockNewsTickerBar({ onSelectSymbol }: StockNewsTickerBarProps) {
+  // Alternating list of financial feed items shown in the bar
+  const [tickerFeedItems, setTickerFeedItems] = useState<TickerFeedItem[]>([]);
+  const [isLoadingFeed, setIsLoadingFeed] = useState<boolean>(true);
+  const [feedErrorMessage, setFeedErrorMessage] = useState<string | null>(null);
+  const [isHoverPaused, setIsHoverPaused] = useState<boolean>(false);
+
+  // Batch counter incremented on each auto-refresh to cycle through all stocks in the list
+  const refreshBatchIndexRef = useRef<number>(0);
+  const hasLoadedItemsRef = useRef<boolean>(false);
+
+  // DOM and animation refs for smooth, endless right-to-left scrolling
+  const scrollTrackRef = useRef<HTMLDivElement>(null);
+  const primarySequenceRef = useRef<HTMLDivElement>(null);
+  const scrollOffsetPxRef = useRef<number>(0);
+  const isTickerPausedRef = useRef<boolean>(false);
+
+  // Keep pause ref synced with hover state without resetting the animation loop
+  useEffect(() => {
+    isTickerPausedRef.current = isHoverPaused;
+  }, [isHoverPaused]);
+
+  /**
+   * Fetch alternating news, earnings reports, and insider trading items from our API route.
+   */
+  const fetchTickerFeed = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const currentBatch = refreshBatchIndexRef.current;
+      const response = await fetch(`/api/stock-ticker-feed?batch=${currentBatch}`, {
+        cache: 'no-store',
+        signal,
+      });
+
+      if (!response.ok) {
+        throw new Error(`Ticker feed request failed with HTTP ${response.status}`);
+      }
+
+      const data = await response.json();
+      if (signal?.aborted) return;
+
+      const receivedItems: TickerFeedItem[] = Array.isArray(data?.items) ? data.items : [];
+      if (receivedItems.length > 0) {
+        hasLoadedItemsRef.current = true;
+        setTickerFeedItems(receivedItems);
+        setFeedErrorMessage(null);
+      } else if (!hasLoadedItemsRef.current) {
+        setFeedErrorMessage('No recent financial feeds available right now.');
+      }
+
+      // Advance batch index so the next refresh pulls financial updates for the next group of stocks
+      refreshBatchIndexRef.current += 1;
+    } catch (error: unknown) {
+      if (error instanceof Error && error.name === 'AbortError') return;
+      console.error('[StockNewsTickerBar] Failed to load ticker feed:', error);
+      setFeedErrorMessage((prev) => prev || 'Unable to load live stock news feed.');
+    } finally {
+      if (!signal?.aborted) {
+        setIsLoadingFeed(false);
+      }
+    }
+  }, []);
+
+  /**
+   * Initial fetch on mount + recurring 60-second refresh for new financial information.
+   */
+  useEffect(() => {
+    const abortController = new AbortController();
+
+    fetchTickerFeed(abortController.signal);
+
+    const refreshIntervalId = setInterval(() => {
+      fetchTickerFeed(abortController.signal);
+    }, FEED_REFRESH_INTERVAL_MS);
+
+    return () => {
+      abortController.abort();
+      clearInterval(refreshIntervalId);
+    };
+  }, [fetchTickerFeed]);
+
+  /**
+   * Endless right-to-left scroll animation loop.
+   * Translates the track left by `SCROLL_SPEED_PIXELS_PER_SECOND` and wraps seamlessly
+   * whenever the scroll offset reaches the exact width of the primary item sequence.
+   */
+  useEffect(() => {
+    if (tickerFeedItems.length === 0) return;
+
+    let animationFrameId = 0;
+    let previousFrameTime = performance.now();
+
+    const stepTickerScroll = (currentFrameTime: number) => {
+      // Cap delta time to 0.1s so switching browser tabs never causes a sudden jump
+      const deltaSeconds = Math.min((currentFrameTime - previousFrameTime) / 1000, 0.1);
+      previousFrameTime = currentFrameTime;
+
+      const trackElement = scrollTrackRef.current;
+      const primarySequenceElement = primarySequenceRef.current;
+
+      if (trackElement && primarySequenceElement && !isTickerPausedRef.current) {
+        const singleSequenceWidth = primarySequenceElement.offsetWidth;
+
+        if (singleSequenceWidth > 0) {
+          scrollOffsetPxRef.current += SCROLL_SPEED_PIXELS_PER_SECOND * deltaSeconds;
+
+          // Wrap back by one full sequence width for a seamless endless loop
+          if (scrollOffsetPxRef.current >= singleSequenceWidth) {
+            scrollOffsetPxRef.current %= singleSequenceWidth;
+          }
+
+          trackElement.style.transform = `translate3d(${-scrollOffsetPxRef.current}px, 0, 0)`;
+        }
+      }
+
+      animationFrameId = window.requestAnimationFrame(stepTickerScroll);
+    };
+
+    animationFrameId = window.requestAnimationFrame(stepTickerScroll);
+
+    return () => {
+      window.cancelAnimationFrame(animationFrameId);
+    };
+  }, [tickerFeedItems]);
+
+  /**
+   * Renders a single ticker item (Category Badge + Stock Symbol + Headline + Date).
+   */
+  const renderTickerFeedItem = (item: TickerFeedItem, copyKeyPrefix: string) => {
+    const categoryBadge = CATEGORY_BADGE_CONFIG[item.category];
+
+    return (
+      <div
+        key={`${copyKeyPrefix}-${item.id}`}
+        data-feed-category={item.category}
+        data-stock-symbol={item.symbol}
+        className="inline-flex items-center gap-2 px-4 text-xs leading-none shrink-0"
+      >
+        {/* Category indicator pill: NEWS, EARNINGS, or INSIDER */}
+        <span
+          className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold tracking-wider uppercase ${categoryBadge.badgeClassName}`}
+        >
+          {categoryBadge.label}
+        </span>
+
+        {/* Clickable stock ticker symbol */}
+        <button
+          type="button"
+          onClick={() => onSelectSymbol?.(item.symbol)}
+          className="font-mono font-semibold text-white hover:text-emerald-400 transition-colors cursor-pointer"
+          title={`View ${item.companyName} (${item.symbol}) details`}
+        >
+          {item.symbol}
+        </button>
+
+        {/* Financial headline or report summary (clickable link if URL exists) */}
+        {item.url ? (
+          <a
+            href={item.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-gray-300 hover:text-white hover:underline transition-colors"
+            title={`${item.source}${item.dateLabel ? ` • ${item.dateLabel}` : ''}`}
+          >
+            {item.headline}
+          </a>
+        ) : (
+          <span className="text-gray-300">{item.headline}</span>
+        )}
+
+        {/* Optional short date label */}
+        {item.dateLabel && (
+          <span className="text-[10px] font-mono text-gray-500">
+            ({item.dateLabel})
+          </span>
+        )}
+
+        {/* Visual separator dot between ticker items */}
+        <span className="text-gray-700 pl-2 select-none" aria-hidden="true">
+          •
+        </span>
+      </div>
+    );
+  };
+
+  return (
+    <section
+      id="stock-news-ticker-bar"
+      aria-label="Live stocks news, earnings reports, and insider trading feed"
+      onMouseEnter={() => setIsHoverPaused(true)}
+      onMouseLeave={() => setIsHoverPaused(false)}
+      className="w-full h-9 bg-gray-950 border-b border-gray-800 flex items-center overflow-hidden shrink-0 select-none z-10"
+    >
+      {/* Left-hand Fixed Label Badge */}
+      <div
+        id="ticker-bar-status-badge"
+        className="h-full px-3 bg-black border-r border-gray-800 flex items-center gap-2 shrink-0 z-10"
+        title="Alternating live feed: News • Earnings Reports • Insider Trading (hover bar to pause)"
+      >
+        <span
+          className={`w-1.5 h-1.5 rounded-full ${
+            isHoverPaused ? 'bg-amber-400' : 'bg-emerald-400 animate-pulse'
+          }`}
+          aria-hidden="true"
+        />
+        <span className="text-[10px] font-semibold uppercase tracking-widest text-gray-300 whitespace-nowrap">
+          {isHoverPaused ? 'Paused' : 'Live Feed'}
+        </span>
+      </div>
+
+      {/* Single-Line Scrolling Viewport */}
+      <div
+        id="ticker-scroll-viewport"
+        className="relative flex-1 h-full overflow-hidden flex items-center"
+      >
+        {/* Loading State */}
+        {isLoadingFeed && tickerFeedItems.length === 0 && (
+          <div
+            id="ticker-loading-message"
+            className="px-4 text-xs text-gray-500 whitespace-nowrap animate-pulse"
+          >
+            Loading stock news, earnings reports, and insider trading feeds...
+          </div>
+        )}
+
+        {/* Error / Empty State */}
+        {!isLoadingFeed && tickerFeedItems.length === 0 && feedErrorMessage && (
+          <div
+            id="ticker-error-message"
+            className="px-4 text-xs text-gray-500 whitespace-nowrap"
+          >
+            {feedErrorMessage}
+          </div>
+        )}
+
+        {/* Endless Right-to-Left Scrolling Track (Primary + Duplicate Sequence) */}
+        {tickerFeedItems.length > 0 && (
+          <div
+            id="ticker-scroll-track"
+            ref={scrollTrackRef}
+            className="flex items-center whitespace-nowrap will-change-transform"
+          >
+            {/* Primary Feed Sequence */}
+            <div
+              id="ticker-feed-sequence-primary"
+              ref={primarySequenceRef}
+              className="flex items-center shrink-0"
+            >
+              {tickerFeedItems.map((item) => renderTickerFeedItem(item, 'primary'))}
+            </div>
+
+            {/* Duplicate Feed Sequence for Seamless Infinite Loop */}
+            <div
+              id="ticker-feed-sequence-duplicate"
+              aria-hidden="true"
+              className="flex items-center shrink-0"
+            >
+              {tickerFeedItems.map((item) => renderTickerFeedItem(item, 'duplicate'))}
+            </div>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
