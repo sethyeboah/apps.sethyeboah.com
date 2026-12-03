@@ -28,6 +28,7 @@ export const SECTOR_ETFS: readonly { sector: string; symbol: string }[] = [
   { sector: 'Real Estate', symbol: 'XLRE' },
   { sector: 'Financials', symbol: 'XLF' },
   { sector: 'Consumer Staples', symbol: 'XLP' },
+  { sector: 'Quantum', symbol: 'WQTM' },
 ];
 
 /**
@@ -163,6 +164,7 @@ export const SYMBOL_NAMES: Record<string, string> = {
   'XLRE': 'Real Estate Select Sector SPDR Fund',
   'XLF': 'Financial Select Sector SPDR Fund',
   'XLP': 'Consumer Staples Select Sector SPDR Fund',
+  'WQTM': 'Quantum eMotion Corp.',
 };
 
 /**
