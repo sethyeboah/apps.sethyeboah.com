@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, useMemo, useCallback } from 'react';
 import BubbleCanvas from '../components/BubbleCanvas';
 import StockChart from '../components/StockChart';
 import StockNewsTickerBar from '../components/StockNewsTickerBar';
-import { SYMBOL_NAMES, SP500_SYMBOLS } from './stockSymbols';
+import { SYMBOL_NAMES, SP500_SYMBOLS, SECTOR_ETFS } from './stockSymbols';
 
 interface Stock {
   symbol: string;
@@ -14,49 +14,6 @@ interface Stock {
   marketCap: number;
   prevClose?: number;
   lastUpdated?: Date; // Timestamp when this stock's data was last updated
-}
-
-/**
- * Sector to ETF Configuration
- * Maps market sectors to their corresponding ETF ticker symbols for Alpaca snapshots.
- */
-interface SectorETFItem {
-  sector: string;
-  symbol: string;
-}
-
-const SECTOR_ETFS: readonly SectorETFItem[] = [
-  { sector: 'Semiconductor', symbol: 'SMH' },
-  { sector: 'Space', symbol: 'NASA' },
-  { sector: 'Memory', symbol: 'DRAM' },
-  { sector: 'Cybersecurity', symbol: 'CIBR' },
-  { sector: 'Database', symbol: 'SKYY' },
-  { sector: 'Software', symbol: 'IGV' },
-  { sector: 'Information Technology', symbol: 'VGT' },
-  { sector: 'S&P500', symbol: 'SPY' },
-  { sector: 'Nasdaq 100', symbol: 'QQQ' },
-  { sector: 'Industrials', symbol: 'XLI' },
-  { sector: 'Consumer Discretionary', symbol: 'XLY' },
-  { sector: 'Energy', symbol: 'XLE' },
-  { sector: 'Health Care', symbol: 'XLV' },
-  { sector: 'Utilities', symbol: 'XLU' },
-  { sector: 'Materials', symbol: 'XLB' },
-  { sector: 'Real Estate', symbol: 'XLRE' },
-  { sector: 'Financials', symbol: 'XLF' },
-  { sector: 'Consumer Staples', symbol: 'XLP' },
-];
-
-/**
- * Sector Performance Data Interface
- * Stores daily price, previous close, and performance percentage.
- */
-interface SectorPerformance {
-  sector: string;
-  symbol: string;
-  price: number;
-  prevClose: number;
-  changePercent: number;
-  changeAmount: number;
 }
 
 export default function StockBubbles() {
@@ -78,25 +35,12 @@ export default function StockBubbles() {
   // Timestamp of the most recent stock data/bubble update
   const [lastUpdateTime, setLastUpdateTime] = useState<Date | null>(null);
 
-  // Sector Performance States
-  const [sectorsData, setSectorsData] = useState<SectorPerformance[]>([]);
-  const [sectorsLoading, setSectorsLoading] = useState(false);
-  const [sectorsError, setSectorsError] = useState<string | null>(null);
-  const [sectorRetryCount, setSectorRetryCount] = useState(0);
+  // Sector Performance States - Now derived from main stocks state
+  // We use a simple search/sort/filter state for the sectors panel
   const [sectorsSearch, setSectorsSearch] = useState('');
   const [sectorsSort, setSectorsSort] = useState<'default' | 'performance' | 'name'>('performance');
   const [sectorsFilter, setSectorsFilter] = useState<'all' | 'gainers' | 'losers'>('all');
-  const [sectorsLastUpdated, setSectorsLastUpdated] = useState<Date | null>(null);
 
-  // References for Auto-Refresh (10s) and Retry Timers
-  const sectorIntervalRef = useRef<NodeJS.Timeout | null>(null);
-  const sectorRetryTimerRef = useRef<NodeJS.Timeout | null>(null);
-  const activeMenuRef = useRef(activeMenu);
-
-  // Keep activeMenuRef updated to safely check panel visibility in async timers
-  useEffect(() => {
-    activeMenuRef.current = activeMenu;
-  }, [activeMenu]);
   const [isTimeframeMenuOpen, setIsTimeframeMenuOpen] = useState(false);
   // Default to 'Live' time frame when the app initially loads
   const [activeTimeframe, setActiveTimeframe] = useState<string>('Live');
@@ -183,164 +127,39 @@ export default function StockBubbles() {
     }
   }, []);
 
-  /**
-   * Fetch Sector ETFs Snapshots from Alpaca API with:
-   * 1. Live automatic refresh every 10 seconds.
-   * 2. Continuous retry on failure (every 3 seconds) until valid data is returned.
-   */
-  const fetchSectorData = useCallback(async (isAutoRefresh = false) => {
-    // Clear any existing pending retry timer before initiating a new request
-    if (sectorRetryTimerRef.current) {
-      clearTimeout(sectorRetryTimerRef.current);
-      sectorRetryTimerRef.current = null;
-    }
+  // ---------------------------------------------------------------------------
+  // Sector Performance Derived from Main Stocks State
+  // Sector ETFs are now included in the main stock list and use the same
+  // timeframe-dependent calculations as the bubbles in the canvas.
+  // ---------------------------------------------------------------------------
 
-    // Only proceed if the Sectors panel is currently active
-    if (activeMenuRef.current !== 'sectors') {
-      return;
-    }
-
-    const apiKey = process.env.NEXT_PUBLIC_ALPACA_API_KEY;
-    const secretKey = process.env.NEXT_PUBLIC_ALPACA_SECRET_KEY;
-
-    if (!apiKey || !secretKey) {
-      setSectorsError('Alpaca API keys are not configured in environment variables.');
-      setSectorsLoading(false);
-      return;
-    }
-
-    setSectorsLoading(true);
-
-    try {
-      const symbolsQuery = SECTOR_ETFS.map((item) => item.symbol).join(',');
-      const response = await fetch(
-        `https://data.alpaca.markets/v2/stocks/snapshots?symbols=${symbolsQuery}`,
-        {
-          headers: {
-            'APCA-API-KEY-ID': apiKey,
-            'APCA-API-SECRET-KEY': secretKey,
-          },
-        }
-      );
-
-      if (!response.ok) {
-        if (response.status === 429) {
-          throw new Error('Alpaca rate limit reached (429). Retrying automatically in 3s...');
-        }
-        throw new Error(`Failed to fetch sector data from Alpaca (HTTP ${response.status}). Retrying...`);
-      }
-
-      const snapshots = await response.json();
-
-      if (snapshots && snapshots.message) {
-        throw new Error(`Alpaca API notice: ${snapshots.message}. Retrying...`);
-      }
-
-      // Verify that at least one valid sector ETF was returned
-      const hasValidData = SECTOR_ETFS.some((item) => snapshots[item.symbol]);
-      if (!hasValidData) {
-        throw new Error('No valid snapshot data returned for sector ETFs. Retrying...');
-      }
-
-      const parsedSectors: SectorPerformance[] = SECTOR_ETFS.map((item) => {
-        const snapshot = snapshots[item.symbol];
-        const currentPrice =
-          snapshot?.latestTrade?.p ||
-          snapshot?.minuteBar?.c ||
-          snapshot?.dailyBar?.c ||
-          0;
-        const prevDayClose = snapshot?.prevDailyBar?.c || currentPrice;
-        const changePercent =
-          prevDayClose !== 0 ? ((currentPrice - prevDayClose) / prevDayClose) * 100 : 0;
-        const changeAmount = currentPrice - prevDayClose;
-
-        return {
-          sector: item.sector,
-          symbol: item.symbol,
-          price: currentPrice,
-          prevClose: prevDayClose,
-          changePercent,
-          changeAmount,
-        };
-      });
-
-      // Successful fetch - store data, clear errors, reset retry count, and stop retrying
-      setSectorsData(parsedSectors);
-      setSectorsLastUpdated(new Date());
-      setSectorsError(null);
-      setSectorRetryCount(0);
-      setSectorsLoading(false);
-    } catch (err: any) {
-      console.error('Error fetching Alpaca sector data:', err);
-      const errorMessage = err?.message || 'Failed to load sector performance from Alpaca. Retrying...';
-      setSectorsError(errorMessage);
-      setSectorRetryCount((prev) => prev + 1);
-      setSectorsLoading(false);
-
-      // Continuously retry after 3 seconds until sector data is successfully returned
-      if (activeMenuRef.current === 'sectors') {
-        sectorRetryTimerRef.current = setTimeout(() => {
-          fetchSectorData();
-        }, 3000);
-      }
-    }
+  // Create a lookup map for sector metadata (sector name for each ETF symbol)
+  const sectorMetaMap = useMemo(() => {
+    const map = new Map<string, string>();
+    SECTOR_ETFS.forEach((etf) => map.set(etf.symbol, etf.sector));
+    return map;
   }, []);
 
-  /**
-   * Automatic 10-Second Refresh & Lifecycle Management for Sectors Panel:
-   * - Performs initial data fetch when Sectors panel is opened.
-   * - Automatically polls & refreshes every 10 seconds while the panel remains active.
-   * - Safely cleans up all intervals and retry timers when the panel is closed or unmounted.
-   */
-  useEffect(() => {
-    if (activeMenu === 'sectors') {
-      // 1. Initial fetch if we don't have sector data yet
-      if (sectorsData.length === 0 && !sectorsLoading) {
-        fetchSectorData();
-      }
-
-      // 2. Set up recurring 10-second auto-refresh interval
-      sectorIntervalRef.current = setInterval(() => {
-        if (activeMenuRef.current === 'sectors') {
-          fetchSectorData(true);
-        }
-      }, 10000); // 10,000 milliseconds = 10 seconds
-    } else {
-      // Clear interval and retry timers if Sectors panel is closed
-      if (sectorIntervalRef.current) {
-        clearInterval(sectorIntervalRef.current);
-        sectorIntervalRef.current = null;
-      }
-      if (sectorRetryTimerRef.current) {
-        clearTimeout(sectorRetryTimerRef.current);
-        sectorRetryTimerRef.current = null;
-      }
-      setSectorRetryCount(0);
-    }
-
-    return () => {
-      // Cleanup timers when component unmounts or activeMenu changes
-      if (sectorIntervalRef.current) {
-        clearInterval(sectorIntervalRef.current);
-        sectorIntervalRef.current = null;
-      }
-      if (sectorRetryTimerRef.current) {
-        clearTimeout(sectorRetryTimerRef.current);
-        sectorRetryTimerRef.current = null;
-      }
-    };
-  }, [activeMenu, fetchSectorData]);
+  // Filter stocks to only include sector ETFs, with sector metadata attached
+  const sectorStocks = useMemo(() => {
+    return stocks
+      .filter((stock) => sectorMetaMap.has(stock.symbol))
+      .map((stock) => ({
+        ...stock,
+        sector: sectorMetaMap.get(stock.symbol) || '',
+      }));
+  }, [stocks, sectorMetaMap]);
 
   // Maximum absolute change percent for normalizing bar widths (like the main bars view)
   const maxSectorAbsChange = useMemo(() => {
-    const absValues = sectorsData.map((s) => Math.abs(s.changePercent));
+    const absValues = sectorStocks.map((s) => Math.abs(s.change));
     const max = Math.max(...absValues, 0.1);
     return max;
-  }, [sectorsData]);
+  }, [sectorStocks]);
 
   // Filtered and sorted sector performance list for rendering
   const displayedSectors = useMemo(() => {
-    let list = [...sectorsData];
+    let list = [...sectorStocks];
 
     // Filter by search query
     if (sectorsSearch.trim()) {
@@ -354,20 +173,20 @@ export default function StockBubbles() {
 
     // Filter by Gainers / Losers tab
     if (sectorsFilter === 'gainers') {
-      list = list.filter((s) => s.changePercent >= 0);
+      list = list.filter((s) => s.change >= 0);
     } else if (sectorsFilter === 'losers') {
-      list = list.filter((s) => s.changePercent < 0);
+      list = list.filter((s) => s.change < 0);
     }
 
     // Sort by selected criteria
     if (sectorsSort === 'performance') {
-      list.sort((a, b) => b.changePercent - a.changePercent);
+      list.sort((a, b) => b.change - a.change);
     } else if (sectorsSort === 'name') {
       list.sort((a, b) => a.sector.localeCompare(b.sector));
     }
 
     return list;
-  }, [sectorsData, sectorsSearch, sectorsFilter, sectorsSort]);
+  }, [sectorStocks, sectorsSearch, sectorsFilter, sectorsSort]);
 
   // ---------------------------------------------------------------------------
   // Alpaca REST API Logic & Polling
@@ -1697,31 +1516,6 @@ export default function StockBubbles() {
 
                   {/* Header Actions: Refresh and Close */}
                   <div className="flex items-center gap-1">
-                    {/* Refresh Data Button */}
-                    <button
-                      id="sectors-refresh-button"
-                      type="button"
-                      onClick={() => fetchSectorData()}
-                      disabled={sectorsLoading}
-                      title="Refresh sector data from Alpaca"
-                      className="p-1.5 text-gray-400 hover:text-white hover:bg-gray-800 rounded-lg transition-colors disabled:opacity-50"
-                      aria-label="Refresh Sectors"
-                    >
-                      <svg
-                        className={`w-4 h-4 ${sectorsLoading ? 'animate-spin' : ''}`}
-                        fill="none"
-                        stroke="currentColor"
-                        viewBox="0 0 24 24"
-                      >
-                        <path
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          strokeWidth="2"
-                          d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
-                        />
-                      </svg>
-                    </button>
-
                     {/* Close Panel Button */}
                     <button
                       id="sectors-close-button"
@@ -1827,51 +1621,10 @@ export default function StockBubbles() {
                   </div>
                 </div>
 
-                {/* Continuous Retry Error Banner */}
-                {sectorsError && (
-                  <div
-                    id="sectors-error-alert"
-                    className="m-3 p-3 bg-red-950/40 border border-red-800/80 rounded-lg text-xs text-red-200 flex flex-col gap-2 shrink-0"
-                  >
-                    <div className="flex items-start gap-2">
-                      <svg
-                        className="w-4 h-4 text-red-400 shrink-0 mt-0.5 animate-pulse"
-                        fill="none"
-                        stroke="currentColor"
-                        viewBox="0 0 24 24"
-                      >
-                        <path
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          strokeWidth="2"
-                          d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"
-                        />
-                      </svg>
-                      <div className="flex-1 leading-relaxed">
-                        <p id="sectors-error-message">{sectorsError}</p>
-                        {sectorRetryCount > 0 && (
-                          <p id="sectors-retry-status" className="text-[11px] text-amber-300/90 mt-1 flex items-center gap-1.5">
-                            <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-ping inline-block" />
-                            <span>Continuously retrying (Attempt #{sectorRetryCount})...</span>
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                    <button
-                      id="sectors-retry-now-button"
-                      type="button"
-                      onClick={() => fetchSectorData()}
-                      className="self-end px-2.5 py-1 bg-red-900/60 hover:bg-red-800 text-white rounded text-[11px] font-medium transition-colors"
-                    >
-                      Retry Now
-                    </button>
-                  </div>
-                )}
-
                 {/* Scrollable Sector Bars List */}
                 <div id="sectors-list-container" className="flex-1 overflow-y-auto custom-scrollbar p-3 space-y-1">
                   {/* Column Legend Header for the Bars View */}
-                  {displayedSectors.length > 0 && !sectorsLoading && (
+                  {displayedSectors.length > 0 && (
                     <div
                       id="sectors-bar-legend"
                       className="flex items-center gap-2 px-2 pb-1.5 mb-1 text-[9px] uppercase tracking-wider text-gray-500 border-b border-gray-800/60 font-medium"
@@ -1886,122 +1639,105 @@ export default function StockBubbles() {
                     </div>
                   )}
 
-                  {/* Loading Skeleton */}
-                  {sectorsLoading && sectorsData.length === 0 && (
-                    <div id="sectors-loading-skeleton" className="space-y-2">
-                      {Array.from({ length: 9 }).map((_, idx) => (
-                        <div key={idx} className="h-10 bg-gray-900/50 border border-gray-800/50 rounded-lg animate-pulse p-2 flex items-center gap-2">
-                          <div className="w-24 h-4 bg-gray-800 rounded"></div>
-                          <div className="flex-1 h-3 bg-gray-800/60 rounded"></div>
-                          <div className="w-12 h-4 bg-gray-800 rounded"></div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
                   {/* Render Sector Performance Bars (Similar to main bars view) */}
-                  {!sectorsLoading || sectorsData.length > 0 ? (
-                    displayedSectors.map((sectorItem) => {
-                      const isPositive = sectorItem.changePercent >= 0;
-                      // Calculate relative bar width out of 50% max from the 0% centerline
-                      const barWidth = (Math.abs(sectorItem.changePercent) / maxSectorAbsChange) * 50;
+                  {displayedSectors.map((sectorItem) => {
+                    const isPositive = sectorItem.change >= 0;
+                    // Calculate relative bar width out of 50% max from the 0% centerline
+                    const barWidth = (Math.abs(sectorItem.change) / maxSectorAbsChange) * 50;
 
-                      return (
-                        <div
-                          key={sectorItem.symbol}
-                          id={`sector-bar-row-${sectorItem.symbol.toLowerCase()}`}
-                          onClick={() => {
-                            if (sectorItem.price > 0) {
-                              setSelectedStock({
-                                symbol: sectorItem.symbol,
-                                name: `${sectorItem.sector} (${sectorItem.symbol})`,
-                                price: sectorItem.price,
-                                change: sectorItem.changePercent,
-                                prevClose: sectorItem.prevClose,
-                                marketCap: 0,
-                              });
-                            }
-                          }}
-                          className="flex items-center gap-2 py-1.5 px-2 hover:bg-white/5 rounded-lg transition-colors cursor-pointer group"
-                          title={`Click to view ${sectorItem.sector} (${sectorItem.symbol}) chart`}
-                        >
-                          {/* Sector Name & ETF Symbol */}
-                          <div className="w-24 sm:w-28 shrink-0 flex flex-col min-w-0">
-                            <span
-                              id={`sector-name-${sectorItem.symbol.toLowerCase()}`}
-                              className="text-white text-xs font-medium truncate group-hover:text-blue-400 transition-colors"
-                            >
-                              {sectorItem.sector}
-                            </span>
-                            <div className="flex items-center gap-1 text-[10px] text-gray-500 font-mono">
-                              <span className="font-semibold text-gray-400">{sectorItem.symbol}</span>
-                              {sectorItem.price > 0 && (
-                                <>
-                                  <span>•</span>
-                                  <span>${sectorItem.price.toFixed(2)}</span>
-                                </>
-                              )}
-                            </div>
-                          </div>
-
-                          {/* Centerline Relative Bar Track (Mirroring Main Bars View) */}
-                          <div
-                            id={`sector-bar-track-${sectorItem.symbol.toLowerCase()}`}
-                            className="flex-1 relative h-6 sm:h-7 flex items-center"
+                    return (
+                      <div
+                        key={sectorItem.symbol}
+                        id={`sector-bar-row-${sectorItem.symbol.toLowerCase()}`}
+                        onClick={() => {
+                          if (sectorItem.price > 0) {
+                            setSelectedStock({
+                              symbol: sectorItem.symbol,
+                              name: `${sectorItem.sector} (${sectorItem.symbol})`,
+                              price: sectorItem.price,
+                              change: sectorItem.change,
+                              prevClose: sectorItem.prevClose,
+                              marketCap: 0,
+                            });
+                          }
+                        }}
+                        className="flex items-center gap-2 py-1.5 px-2 hover:bg-white/5 rounded-lg transition-colors cursor-pointer group"
+                        title={`Click to view ${sectorItem.sector} (${sectorItem.symbol}) chart`}
+                      >
+                        {/* Sector Name & ETF Symbol */}
+                        <div className="w-24 sm:w-28 shrink-0 flex flex-col min-w-0">
+                          <span
+                            id={`sector-name-${sectorItem.symbol.toLowerCase()}`}
+                            className="text-white text-xs font-medium truncate group-hover:text-blue-400 transition-colors"
                           >
-                            {/* 0% Center Reference Axis */}
-                            <div className="absolute left-1/2 top-0 bottom-0 w-px bg-gray-800 z-10" />
-                            {/* Track Background */}
-                            <div className="absolute inset-0 bg-gray-900/30 rounded-sm" />
-                            {/* Dynamic Performance Filled Bar */}
-                            <div
-                              id={`sector-bar-fill-${sectorItem.symbol.toLowerCase()}`}
-                              className={`h-2 sm:h-2.5 absolute top-1/2 -translate-y-1/2 transition-all duration-500 rounded-sm ${
-                                isPositive
-                                  ? 'left-1/2 bg-[#00ff00]/60 group-hover:bg-[#00ff00]'
-                                  : 'right-1/2 bg-[#ff0000]/60 group-hover:bg-[#ff0000]'
-                              }`}
-                              style={{ width: `${barWidth}%` }}
-                            />
-                          </div>
-
-                          {/* Performance Percentage Label */}
-                          <div
-                            id={`sector-change-${sectorItem.symbol.toLowerCase()}`}
-                            className={`w-14 sm:w-16 text-right text-[11px] sm:text-xs font-mono font-medium shrink-0 ${
-                              isPositive ? 'text-[#00ff00]' : 'text-[#ff0000]'
-                            }`}
-                          >
-                            {sectorItem.price > 0
-                              ? `${isPositive ? '+' : ''}${sectorItem.changePercent.toFixed(2)}%`
-                              : '---'}
+                            {sectorItem.sector}
+                          </span>
+                          <div className="flex items-center gap-1 text-[10px] text-gray-500 font-mono">
+                            <span className="font-semibold text-gray-400">{sectorItem.symbol}</span>
+                            {sectorItem.price > 0 && (
+                              <>
+                                <span>•</span>
+                                <span>${sectorItem.price.toFixed(2)}</span>
+                              </>
+                            )}
                           </div>
                         </div>
-                      );
-                    })
-                  ) : null}
+
+                        {/* Centerline Relative Bar Track (Mirroring Main Bars View) */}
+                        <div
+                          id={`sector-bar-track-${sectorItem.symbol.toLowerCase()}`}
+                          className="flex-1 relative h-6 sm:h-7 flex items-center"
+                        >
+                          {/* 0% Center Reference Axis */}
+                          <div className="absolute left-1/2 top-0 bottom-0 w-px bg-gray-800 z-10" />
+                          {/* Track Background */}
+                          <div className="absolute inset-0 bg-gray-900/30 rounded-sm" />
+                          {/* Dynamic Performance Filled Bar */}
+                          <div
+                            id={`sector-bar-fill-${sectorItem.symbol.toLowerCase()}`}
+                            className={`h-2 sm:h-2.5 absolute top-1/2 -translate-y-1/2 transition-all duration-500 rounded-sm ${
+                              isPositive
+                                ? 'left-1/2 bg-[#00ff00]/60 group-hover:bg-[#00ff00]'
+                                : 'right-1/2 bg-[#ff0000]/60 group-hover:bg-[#ff0000]'
+                            }`}
+                            style={{ width: `${barWidth}%` }}
+                          />
+                        </div>
+
+                        {/* Performance Percentage Label */}
+                        <div
+                          id={`sector-change-${sectorItem.symbol.toLowerCase()}`}
+                          className={`w-14 sm:w-16 text-right text-[11px] sm:text-xs font-mono font-medium shrink-0 ${
+                            isPositive ? 'text-[#00ff00]' : 'text-[#ff0000]'
+                          }`}
+                        >
+                          {sectorItem.price > 0
+                            ? `${isPositive ? '+' : ''}${sectorItem.change.toFixed(2)}%`
+                            : '---'}
+                        </div>
+                      </div>
+                    );
+                  })}
 
                   {/* Empty Search / Filter Notice */}
-                  {displayedSectors.length === 0 && !sectorsLoading && !sectorsError && (
+                  {displayedSectors.length === 0 && (
                     <div id="sectors-empty-search" className="py-12 text-center text-gray-500 text-xs">
                       No sectors match {sectorsSearch ? `"${sectorsSearch}"` : `filter "${sectorsFilter}"`}
                     </div>
                   )}
                 </div>
 
-                {/* Footer with Timestamp, Count, and Auto-Refresh Indicator */}
-                {sectorsLastUpdated && (
-                  <div
-                    id="sectors-footer-timestamp"
-                    className="p-2.5 border-t border-gray-800/80 bg-black/40 text-[10px] text-gray-500 flex justify-between items-center shrink-0"
-                  >
-                    <span className="flex items-center gap-1.5">
-                      <span className={`w-1.5 h-1.5 rounded-full ${sectorsLoading ? 'bg-amber-400 animate-ping' : 'bg-emerald-500'}`} />
-                      <span>Auto-refreshes every 10s</span>
-                    </span>
-                    <span>Updated {sectorsLastUpdated.toLocaleTimeString()}</span>
-                  </div>
-                )}
+                {/* Footer with live data indicator */}
+                <div
+                  id="sectors-footer-timestamp"
+                  className="p-2.5 border-t border-gray-800/80 bg-black/40 text-[10px] text-gray-500 flex justify-between items-center shrink-0"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                    <span>Data updates with timeframe: {activeTimeframe}</span>
+                  </span>
+                  <span>Last canvas update: {lastUpdateTime?.toLocaleTimeString() || '---'}</span>
+                </div>
               </div>
             )}
 

@@ -3,6 +3,38 @@
  * Both the UI (`app/stockBubbles/page.tsx`) and the news/earnings/insider API route
  * (`app/api/stock-ticker-feed/route.ts`) import from here so they always stay in sync.
  */
+
+/**
+ * Sector ETF mappings for sector performance tracking.
+ * These are included in the main stock list so they use the same timeframe-dependent
+ * calculations as the bubbles in the canvas.
+ */
+export const SECTOR_ETFS: readonly { sector: string; symbol: string }[] = [
+  { sector: 'Semiconductor', symbol: 'SMH' },
+  { sector: 'Space', symbol: 'ARKX' },
+  { sector: 'Memory', symbol: 'DRAM' },
+  { sector: 'Cybersecurity', symbol: 'CIBR' },
+  { sector: 'Database', symbol: 'SKYY' },
+  { sector: 'Software', symbol: 'IGV' },
+  { sector: 'Information Technology', symbol: 'VGT' },
+  { sector: 'S&P500', symbol: 'SPY' },
+  { sector: 'Nasdaq 100', symbol: 'QQQ' },
+  { sector: 'Industrials', symbol: 'XLI' },
+  { sector: 'Consumer Discretionary', symbol: 'XLY' },
+  { sector: 'Energy', symbol: 'XLE' },
+  { sector: 'Health Care', symbol: 'XLV' },
+  { sector: 'Utilities', symbol: 'XLU' },
+  { sector: 'Materials', symbol: 'XLB' },
+  { sector: 'Real Estate', symbol: 'XLRE' },
+  { sector: 'Financials', symbol: 'XLF' },
+  { sector: 'Consumer Staples', symbol: 'XLP' },
+];
+
+/**
+ * Extract just the symbols from SECTOR_ETFS for easy inclusion in symbol lists
+ */
+export const SECTOR_ETF_SYMBOLS = SECTOR_ETFS.map((etf) => etf.symbol);
+
 export const SYMBOL_NAMES: Record<string, string> = {
   'AAPL': 'Apple Inc.',
   'MSFT': 'Microsoft Corporation',
@@ -112,10 +144,32 @@ export const SYMBOL_NAMES: Record<string, string> = {
   'BKSY': 'BlackSky Technology Inc.',
   'FLY': 'Firefly Aerospace', // Note: Firefly is private, ticker is illustrative
   'SPCX': 'SpaceX', // Note: SpaceX is private, ticker is illustrative
-  'SKHY': 'SK Hynix Inc.'
+  'SKHY': 'SK Hynix Inc.',
+  // Sector ETFs
+  'SMH': 'VanEck Semiconductor ETF',
+  'ARKX': 'ARK Space Exploration & Innovation ETF',
+  'DRAM': 'The DRAM ETF',
+  'CIBR': 'First Trust NASDAQ Cybersecurity ETF',
+  'SKYY': 'First Trust Cloud Computing ETF',
+  'IGV': 'iShares Expanded Tech-Software Sector ETF',
+  'VGT': 'Vanguard Information Technology ETF',
+  'SPY': 'SPDR S&P 500 ETF Trust',
+  'XLI': 'Industrial Select Sector SPDR Fund',
+  'XLY': 'Consumer Discretionary Select Sector SPDR Fund',
+  'XLE': 'Energy Select Sector SPDR Fund',
+  'XLV': 'Health Care Select Sector SPDR Fund',
+  'XLU': 'Utilities Select Sector SPDR Fund',
+  'XLB': 'Materials Select Sector SPDR Fund',
+  'XLRE': 'Real Estate Select Sector SPDR Fund',
+  'XLF': 'Financial Select Sector SPDR Fund',
+  'XLP': 'Consumer Staples Select Sector SPDR Fund',
 };
 
 /**
  * Array of all stock ticker symbols tracked in the Alpha Bubbles stocks list.
+ * Includes both S&P 500 stocks and sector ETFs for unified timeframe-dependent calculations.
  */
-export const SP500_SYMBOLS = Object.keys(SYMBOL_NAMES);
+export const ALL_SYMBOLS = [...Object.keys(SYMBOL_NAMES), ...SECTOR_ETF_SYMBOLS];
+
+// Backward compatibility: SP500_SYMBOLS now includes sector ETFs
+export const SP500_SYMBOLS = ALL_SYMBOLS;
