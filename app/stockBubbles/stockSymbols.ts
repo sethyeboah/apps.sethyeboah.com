@@ -16,6 +16,8 @@ export const SECTOR_ETFS: readonly { sector: string; symbol: string }[] = [
   { sector: 'Cybersecurity', symbol: 'CIBR' },
   { sector: 'Database', symbol: 'SKYY' },
   { sector: 'Software', symbol: 'IGV' },
+  { sector: 'Artificial Intelligence', symbol: 'BAI' }, // AI sector ETF
+  { sector: 'Blockchain', symbol: 'BITQ' }, // Blockchain sector ETF
   { sector: 'Information Technology', symbol: 'VGT' },
   { sector: 'S&P500', symbol: 'SPY' },
   { sector: 'Nasdaq 100', symbol: 'QQQ' },
@@ -146,6 +148,7 @@ export const SYMBOL_NAMES: Record<string, string> = {
   'FLY': 'Firefly Aerospace', // Note: Firefly is private, ticker is illustrative
   'SPCX': 'SpaceX', // Note: SpaceX is private, ticker is illustrative
   'SKHY': 'SK Hynix Inc.',
+  'ANT': 'Anthropic',
   // Sector ETFs
   'SMH': 'VanEck Semiconductor ETF',
   'ARKX': 'ARK Space Exploration & Innovation ETF',
@@ -153,6 +156,8 @@ export const SYMBOL_NAMES: Record<string, string> = {
   'CIBR': 'First Trust NASDAQ Cybersecurity ETF',
   'SKYY': 'First Trust Cloud Computing ETF',
   'IGV': 'iShares Expanded Tech-Software Sector ETF',
+  'BAI': 'Artificial Intelligence ETF', // AI sector ETF
+  'BITQ': 'Bitwise Crypto Industry Innovators ETF', // Blockchain sector ETF
   'VGT': 'Vanguard Information Technology ETF',
   'SPY': 'SPDR S&P 500 ETF Trust',
   'XLI': 'Industrial Select Sector SPDR Fund',
