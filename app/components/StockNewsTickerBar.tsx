@@ -260,23 +260,6 @@ export default function StockNewsTickerBar({ onSelectSymbol }: StockNewsTickerBa
       onMouseLeave={() => setIsHoverPaused(false)}
       className="w-full h-10 bg-black border-b border-gray-800 flex items-center overflow-hidden shrink-0 select-none z-10"
     >
-      {/* Left-hand Fixed Status Label (all text in white) */}
-      <div
-        id="ticker-bar-status-badge"
-        className="h-full px-3.5 bg-black border-r border-gray-800 flex items-center gap-2 shrink-0 z-10"
-        title="Alternating live feed: News • Earnings Reports • Insider Trading (hover bar to pause)"
-      >
-        <span
-          className={`w-2 h-2 rounded-full ${
-            isHoverPaused ? 'bg-amber-400' : 'bg-emerald-400 animate-pulse'
-          }`}
-          aria-hidden="true"
-        />
-        <span className="text-[11px] font-semibold uppercase tracking-widest text-white whitespace-nowrap">
-          {isHoverPaused ? 'Paused' : 'Live Feed'}
-        </span>
-      </div>
-
       {/* Single-Line Scrolling Viewport */}
       <div
         id="ticker-scroll-viewport"
