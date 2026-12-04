@@ -131,17 +131,26 @@ export default function HeatMapCanvas({
     // Weight = absolute percentage change with a minimum floor so even
     // zero-change stocks get a visible cell.
     const MIN_WEIGHT = 0.1;
-    const weights = stocks.map((stock) => Math.max(Math.abs(stock.change), MIN_WEIGHT));
-    const totalWeight = weights.reduce((sum, w) => sum + w, 0);
+
+    // Sort stocks by |change| descending so the biggest changes are placed
+    // first (top-left). This is purely for visual clarity; area monotonicity
+    // holds regardless of order.
+    const sortedStocks = [...stocks].sort(
+      (a, b) => Math.abs(b.change) - Math.abs(a.change)
+    );
+    const sortedWeights = sortedStocks.map((stock) =>
+      Math.max(Math.abs(stock.change), MIN_WEIGHT)
+    );
+    const totalWeight = sortedWeights.reduce((sum, w) => sum + w, 0);
 
     // Choose column count so cells are roughly square, then derive the row count
     // so that every row is used (no empty rows) and every column is used.
     // Guarantees: numRows * numCols >= totalTickers and exactly numRows non-empty
-    // rows are needed, so the cells fill usableHeight exactly with no bottom gap,
-    // and every row spans the full usableWidth with no right gap.
-    const numCols = Math.ceil(Math.sqrt(totalTickers * usableWidth / Math.max(usableHeight, 1)));
+    // rows are needed.
+    const numCols = Math.ceil(
+      Math.sqrt(totalTickers * usableWidth / Math.max(usableHeight, 1))
+    );
     const numRows = Math.ceil(totalTickers / Math.max(numCols, 1));
-    const rowHeight = usableHeight / numRows;
 
     // Describe a placed cell
     interface PlacedCell {
@@ -155,29 +164,46 @@ export default function HeatMapCanvas({
 
     const cells: PlacedCell[] = [];
     let stockIndex = 0;
+    let cursorY = 0;
 
-    // Assign stocks to rows (row-major order). Each row fills the full usable
-    // width; cell widths within a row are proportional to weights.
-    for (let row = 0; row < numRows && stockIndex < totalTickers; row++) {
-      const rowY = row * rowHeight;
+    // Assign stocks to rows (row-major order, biggest changes first).
+    // Each row fills the full usable width. Crucially, row height is
+    // PROPORTIONAL to the row's total weight (not uniform). This makes every
+    // cell's area = weight * usableWidth * usableHeight / totalWeight, which is
+    // STRICTLY proportional to |change|. So a stock with a bigger |change| ALWAYS
+    // gets a bigger cell than any stock with a smaller |change|, regardless of
+    // which row each is in.
+    for (
+      let row = 0;
+      row < numRows && stockIndex < totalTickers;
+      row++
+    ) {
+      const rowY = cursorY;
 
-      // Collect the stock indices belonging to this row
+      // Collect the stock indices belonging to this row and sum their weights.
       const rowStockIndices: number[] = [];
       let rowWeight = 0;
-      const stocksInThisRow = Math.min(numCols, totalTickers - stockIndex);
+      const stocksInThisRow = Math.min(
+        numCols,
+        totalTickers - stockIndex
+      );
       for (let c = 0; c < stocksInThisRow; c++) {
         rowStockIndices.push(stockIndex + c);
-        rowWeight += weights[stockIndex + c];
+        rowWeight += sortedWeights[stockIndex + c];
       }
       stockIndex += stocksInThisRow;
 
-      // Place cells left to right. Widths proportional to weights; the last
-      // cell takes any remaining width so the row sums exactly to usableWidth
-      // (no horizontal gaps, full width coverage).
+      // Row height proportional to this row's total weight. Rows with bigger
+      // changes get taller rows; rows with smaller changes get shorter rows.
+      const rowHeight = (rowWeight * usableHeight) / totalWeight;
+
+      // Place cells left to right. Widths proportional to weights within the
+      // row; the last cell absorbs any rounding remainder so the row sums
+      // exactly to usableWidth (no horizontal gaps, full width coverage).
       let cursorX = 0;
       for (let c = 0; c < stocksInThisRow; c++) {
         const idx = rowStockIndices[c];
-        const weight = weights[idx];
+        const weight = sortedWeights[idx];
         const width =
           c === stocksInThisRow - 1
             ? usableWidth - cursorX // last cell absorbs rounding remainder
@@ -188,16 +214,20 @@ export default function HeatMapCanvas({
           y: rowY,
           width: Math.max(width, 1),
           height: rowHeight,
-          stock: stocks[idx],
+          stock: sortedStocks[idx],
           index: idx,
         });
 
         cursorX += width;
       }
+
+      cursorY += rowHeight;
     }
 
-    // At this point every row spans usableWidth and all rows span usableHeight,
-    // so the cells cover ~100% of the canvas (>90% requirement satisfied).
+    // At this point every row spans usableWidth and all rows together span
+    // usableHeight exactly (cursorY === usableHeight), so the cells cover ~100%
+    // of the canvas (>90% requirement satisfied) with no gaps on the right or
+    // bottom. Every cell's area is strictly proportional to |change|.
 
     // ==================================================================
     // STEP 3: Color by percentage change (darker = bigger |change|)
