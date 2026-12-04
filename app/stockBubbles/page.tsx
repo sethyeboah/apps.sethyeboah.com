@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, useMemo, useCallback } from 'react';
 import BubbleCanvas from '../components/BubbleCanvas';
+import HeatMapCanvas from '../components/HeatMapCanvas';
 import StockChart from '../components/StockChart';
 import StockNewsTickerBar from '../components/StockNewsTickerBar';
 import { SYMBOL_NAMES, SP500_SYMBOLS, SECTOR_ETFS } from './stockSymbols';
@@ -26,7 +27,7 @@ export default function StockBubbles() {
   const lastMatchedTermRef = useRef('');
   const [isSearchExpanded, setIsSearchExpanded] = useState(false);
   const [listSearchQuery, setListSearchQuery] = useState('');
-  const [viewMode, setViewMode] = useState<'bubbles' | 'table' | 'bars'>('bubbles');
+  const [viewMode, setViewMode] = useState<'bubbles' | 'table' | 'bars' | 'heatmap'>('bubbles');
   const [activeMenu, setActiveMenu] = useState<'news' | 'sectors' | null>(null);
 
   // Counter state: Number of stock bubbles redrawn out of total stocks
@@ -1316,6 +1317,16 @@ export default function StockBubbles() {
                     <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h16M4 12h10M4 18h14" />
                   </svg>
                 </button>
+                <button
+                  onClick={() => setViewMode('heatmap')}
+                  className={`p-1.5 rounded-md transition-all ${viewMode === 'heatmap' ? 'bg-gray-700 text-white shadow-sm' : 'text-gray-500 hover:text-gray-300'
+                    }`}
+                  title="Heat Map View"
+                >
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h16v12H4V6zm0 0h4v4H4V6zm5 0h4v4H9V6zm5 0h4v4h-4V6z" />
+                  </svg>
+                </button>
               </div>
 
               <button
@@ -1364,6 +1375,16 @@ export default function StockBubbles() {
               >
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h16M4 12h10M4 18h14" />
+                </svg>
+              </button>
+              <button
+                onClick={() => setViewMode('heatmap')}
+                className={`p-1.5 rounded-md transition-all ${viewMode === 'heatmap' ? 'bg-gray-700 text-white shadow-sm' : 'text-gray-500 hover:text-gray-300'
+                  }`}
+                title="Heat Map View"
+              >
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h16v12H4V6zm0 0h4v4H4V6zm5 0h4v4H9V6zm5 0h4v4h-4V6z" />
                 </svg>
               </button>
             </div>
@@ -1985,6 +2006,15 @@ export default function StockBubbles() {
               )}
             </div>
           </div>
+        )}
+
+        {viewMode === 'heatmap' && (
+          <HeatMapCanvas
+            stocks={stocks}
+            onStockSelect={setSelectedStock}
+            searchTerm={searchTerm}
+            exclusionZone={lastUpdateTime ? { width: 180, height: 36 } : undefined}
+          />
         )}
 
         {/* Market List Modal */}
