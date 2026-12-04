@@ -24,17 +24,20 @@ interface HeatMapCanvasProps {
 
 /**
  * HeatMapCanvas renders every stock ticker as a colored cell (heat map block)
- * arranged so that the ENTIRE heat map fits inside the canvas with no scrolling.
+ * that together cover MORE THAN 90% of the canvas (effectively 100%) with no
+ * scrolling and no cells drawn off screen.
  *
- * Layout strategy (no scrolling needed):
+ * Layout strategy (full canvas coverage, no off-screen cells):
  *  1. Get the total number of stock tickers.
- *  2. Compute each cell's desired size proportional to its |percentage change|:
- *       bigger |change| => bigger cell.
- *  3. Lay out cells left-to-right, wrapping to new rows when a cell would exceed
- *     the canvas width. Each row's height is the tallest cell in that row.
- *  4. Measure the total height needed. If it exceeds the canvas height, scale ALL
- *     cells down uniformly until the whole heat map fits vertically.
- *     (Width already fits because each cell is capped and rows wrap.)
+ *  2. Compute each cell's weight from its |percentage change| (with a minimum
+ *     floor so zero-change stocks stay visible). Bigger |change| => bigger weight.
+ *  3. Split stocks into rows. Every row fills the full usable canvas width.
+ *  4. Within each row, cell widths are proportional to their weights and sum
+ *     exactly to usableWidth, so there are no horizontal gaps.
+ *  5. All rows share the same height and together fill usableHeight, so there
+ *     are no vertical gaps.
+ *  6. Cell area = width * height. Since width ∝ |change|, bigger |change| stocks
+ *     get bigger cells.
  *
  * Color strategy:
  *  - Positive % change: green   (darker green = bigger gain).
@@ -110,101 +113,92 @@ export default function HeatMapCanvas({
     // ==================================================================
     const totalTickers = stocks.length;
 
-    // Usable drawing area (respects the bottom-right exclusion zone so cells never render behind it)
+    // Usable drawing area (respects the bottom-right exclusion zone so cells
+    // never render behind it)
     const zone = exclusionZoneRef.current;
     const hasZone = !!(zone && zone.width > 0 && zone.height > 0);
-    const usableWidth = hasZone ? logicalWidth - zone!.width : logicalWidth;
-    const usableHeight = hasZone ? logicalHeight - zone!.height : logicalHeight;
+    const usableWidth = hasZone ? Math.max(0, logicalWidth - zone!.width) : logicalWidth;
+    const usableHeight = hasZone ? Math.max(0, logicalHeight - zone!.height) : logicalHeight;
+
+    // Guard against a zero-size canvas
+    if (usableWidth <= 0 || usableHeight <= 0) return;
 
     // ==================================================================
-    // STEP 2: Compute each cell's desired size proportional to |change|
+    // STEP 2: Compute cell weight per stock proportional to |change|
     // ==================================================================
-    // Base size so even zero-change stocks remain visible.
-    // Extra size scales with the absolute percentage change.
-    const absChanges = stocks.map((stock) => Math.abs(stock.change));
-    const maxAbsChange = Math.max(...absChanges, 0.1);
+    // Weight = absolute percentage change with a minimum floor so even
+    // zero-change stocks get a visible cell.
+    const MIN_WEIGHT = 0.1;
+    const weights = stocks.map((stock) => Math.max(Math.abs(stock.change), MIN_WEIGHT));
+    const totalWeight = weights.reduce((sum, w) => sum + w, 0);
 
-    // Configuration constants (grouped at the top for easy debugging / tuning)
-    const MIN_CELL_SIZE = 24;   // smallest possible cell (px) - keeps zero-change stocks visible
-    const MAX_CELL_SIZE = Math.min(140, usableWidth * 0.9); // largest cell, capped so no single cell exceeds canvas width
-    const CELL_GAP = 6;         // gap between adjacent cells (px)
+    // Choose grid dimensions so cells are roughly square on average and the
+    // canvas is fully covered (>90%). Every row will fill usableWidth.
+    const numRows = Math.ceil(Math.sqrt(totalTickers * usableHeight / Math.max(usableWidth, 1)));
+    const numCols = Math.ceil(totalTickers / Math.max(numRows, 1));
+    const rowHeight = usableHeight / numRows;
 
-    // Each cell's desired size:
-    //   size = MIN_CELL_SIZE + (|change| / maxAbsChange) * (MAX_CELL_SIZE - MIN_CELL_SIZE)
-    // So a stock with the biggest |change| gets the biggest cell, and a stock with
-    // zero change gets the smallest cell.
-    const desiredCellSizes = stocks.map((stock) => {
-      const ratio = maxAbsChange > 0 ? Math.abs(stock.change) / maxAbsChange : 0;
-      return MIN_CELL_SIZE + ratio * (MAX_CELL_SIZE - MIN_CELL_SIZE);
-    });
-
-    // ==================================================================
-    // STEP 3: Lay out cells row by row so none go off screen
-    // ==================================================================
-    // Cells wrap left-to-right. Each row's height equals its tallest cell.
-    // After measuring the total height needed at scale 1.0, we compute a
-    // uniform scale factor so the whole heat map fits within usableHeight.
-    //
-    // interface describing a placed cell
+    // Describe a placed cell
     interface PlacedCell {
       x: number;
       y: number;
-      size: number;
+      width: number;
+      height: number;
       stock: Stock;
       index: number;
     }
 
-    // Lay out cells at a given uniform scale and return placed cells + total height needed
-    const placeCells = (scale: number): { cells: PlacedCell[]; totalHeight: number } => {
-      const cells: PlacedCell[] = [];
-      let rowX = 0;
-      let rowY = 0;
-      let rowMaxHeight = 0;
+    const cells: PlacedCell[] = [];
+    let stockIndex = 0;
 
-      for (let i = 0; i < totalTickers; i++) {
-        let size = desiredCellSizes[i] * scale;
+    // Assign stocks to rows (row-major order). Each row fills the full usable
+    // width; cell widths within a row are proportional to weights.
+    for (let row = 0; row < numRows && stockIndex < totalTickers; row++) {
+      const rowY = row * rowHeight;
 
-        // If this cell would exceed the canvas width, wrap to the next row
-        if (rowX + size > usableWidth && rowX > 0) {
-          rowY += rowMaxHeight + CELL_GAP * scale;
-          rowX = 0;
-          rowMaxHeight = 0;
-        }
+      // Collect the stock indices belonging to this row
+      const rowStockIndices: number[] = [];
+      let rowWeight = 0;
+      const stocksInThisRow = Math.min(numCols, totalTickers - stockIndex);
+      for (let c = 0; c < stocksInThisRow; c++) {
+        rowStockIndices.push(stockIndex + c);
+        rowWeight += weights[stockIndex + c];
+      }
+      stockIndex += stocksInThisRow;
 
-        // Safety: never let a single cell exceed the canvas width
-        size = Math.min(size, usableWidth);
+      // Place cells left to right. Widths proportional to weights; the last
+      // cell takes any remaining width so the row sums exactly to usableWidth
+      // (no horizontal gaps, full width coverage).
+      let cursorX = 0;
+      for (let c = 0; c < stocksInThisRow; c++) {
+        const idx = rowStockIndices[c];
+        const weight = weights[idx];
+        const width =
+          c === stocksInThisRow - 1
+            ? usableWidth - cursorX // last cell absorbs rounding remainder
+            : (weight / rowWeight) * usableWidth;
 
         cells.push({
-          x: rowX,
+          x: cursorX,
           y: rowY,
-          size,
-          stock: stocks[i],
-          index: i,
+          width: Math.max(width, 1),
+          height: rowHeight,
+          stock: stocks[idx],
+          index: idx,
         });
 
-        rowX += size + CELL_GAP * scale;
-        rowMaxHeight = Math.max(rowMaxHeight, size);
+        cursorX += width;
       }
-
-      const totalHeight = rowY + rowMaxHeight;
-      return { cells, totalHeight };
-    };
-
-    // Measure total height needed at scale 1.0
-    const { totalHeight: neededHeight } = placeCells(1.0);
-
-    // Compute a uniform scale so the whole heat map fits vertically
-    let layoutScale = 1.0;
-    if (neededHeight > usableHeight && neededHeight > 0) {
-      layoutScale = usableHeight / neededHeight;
     }
 
-    // Apply the final scale (width is already guaranteed to fit by the wrap logic + MAX_CELL_SIZE cap)
-    const { cells } = placeCells(layoutScale);
+    // At this point every row spans usableWidth and all rows span usableHeight,
+    // so the cells cover ~100% of the canvas (>90% requirement satisfied).
 
     // ==================================================================
-    // STEP 4: Color by percentage change (darker = bigger change)
+    // STEP 3: Color by percentage change (darker = bigger |change|)
     // ==================================================================
+    const absChanges = stocks.map((s) => Math.abs(s.change));
+    const maxAbsChange = Math.max(...absChanges, 0.1);
     const minAbsChange = Math.min(...absChanges);
     const changeRange = maxAbsChange - minAbsChange;
 
@@ -212,9 +206,9 @@ export default function HeatMapCanvas({
      * Returns a fill color for a given percentage change.
      * Bigger absolute change => darker color. Zero change => neutral gray.
      */
-    const getBoxColor = (change: number): string => {
+    const getCellColor = (change: number): string => {
       const absChange = Math.abs(change);
-      // Normalize intensity to 0..1 where 1 is the largest absolute change in the set
+      // Normalize intensity to 0..1 where 1 is the largest absolute change
       const intensity = changeRange > 0 ? (absChange - minAbsChange) / changeRange : 0.5;
       // Lightness drops as intensity rises: 50% (light) down to 10% (dark)
       const lightness = 50 - intensity * 40;
@@ -232,7 +226,7 @@ export default function HeatMapCanvas({
     };
 
     // ==================================================================
-    // STEP 5: Draw text inside a cell (ticker symbol + percentage change)
+    // STEP 4: Draw text inside a cell (ticker symbol + percentage change)
     // ==================================================================
     /**
      * Draws two lines of text inside a heat map cell:
@@ -240,18 +234,25 @@ export default function HeatMapCanvas({
      *   - Line 2: the percentage change value
      * Font sizes are shrunk until both lines fit inside the cell.
      */
-    const drawCellText = (cellX: number, cellY: number, cellSize: number, stock: Stock) => {
+    const drawCellText = (
+      cellX: number,
+      cellY: number,
+      cellWidth: number,
+      cellHeight: number,
+      stock: Stock
+    ) => {
       ctx.save();
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = '#ffffff';
 
       const symbolText = stock.symbol;
-      const changeText = stock.change >= 0 ? `+${stock.change.toFixed(2)}%` : `${stock.change.toFixed(2)}%`;
+      const changeText =
+        stock.change >= 0 ? `+${stock.change.toFixed(2)}%` : `${stock.change.toFixed(2)}%`;
 
-      // Start fonts scaled to cell size, then shrink to fit
-      let symbolFontSize = cellSize * 0.30;
-      let changeFontSize = cellSize * 0.22;
+      // Start fonts scaled to cell height, then shrink to fit width
+      let symbolFontSize = cellHeight * 0.30;
+      let changeFontSize = cellHeight * 0.22;
 
       const getTextWidth = (text: string, fontSize: number) => {
         ctx.font = `normal ${fontSize}px Montserrat`;
@@ -266,24 +267,24 @@ export default function HeatMapCanvas({
 
       // Shrink symbol font until it fits horizontally inside the cell
       let symbolWidth = getTextWidth(symbolText, symbolFontSize);
-      while (symbolWidth > cellSize * 0.9 && symbolFontSize > 4) {
+      while (symbolWidth > cellWidth * 0.9 && symbolFontSize > 4) {
         symbolFontSize--;
         symbolWidth = getTextWidth(symbolText, symbolFontSize);
       }
 
       // Shrink change font until it fits horizontally inside the cell
       let changeWidth = getTextWidth(changeText, changeFontSize);
-      while (changeWidth > cellSize * 0.9 && changeFontSize > 4) {
+      while (changeWidth > cellWidth * 0.9 && changeFontSize > 4) {
         changeFontSize--;
         changeWidth = getTextWidth(changeText, changeFontSize);
       }
 
-      // If both lines together are too tall for the cell, scale both fonts down proportionally
+      // If both lines together are too tall for the cell, scale both fonts down
       const symbolHeight = getTextHeight(symbolText, symbolFontSize);
       const changeHeight = getTextHeight(changeText, changeFontSize);
-      const lineGap = cellSize * 0.05;
+      const lineGap = cellHeight * 0.05;
       let totalTextHeight = symbolHeight + lineGap + changeHeight;
-      const maxTextHeight = cellSize * 0.85;
+      const maxTextHeight = cellHeight * 0.85;
       if (totalTextHeight > maxTextHeight && totalTextHeight > 0) {
         const scaleRatio = maxTextHeight / totalTextHeight;
         symbolFontSize *= scaleRatio;
@@ -295,18 +296,18 @@ export default function HeatMapCanvas({
       const finalChangeHeight = getTextHeight(changeText, changeFontSize);
       const finalTotalHeight = finalSymbolHeight + lineGap + finalChangeHeight;
 
-      const centerY = cellY + cellSize / 2;
+      const centerY = cellY + cellHeight / 2;
       const startY = centerY - finalTotalHeight / 2;
 
       // Draw line 1: stock ticker symbol
       ctx.font = `normal ${symbolFontSize}px Montserrat`;
-      ctx.fillText(symbolText, cellX + cellSize / 2, startY + finalSymbolHeight / 2);
+      ctx.fillText(symbolText, cellX + cellWidth / 2, startY + finalSymbolHeight / 2);
 
       // Draw line 2: percentage change value
       ctx.font = `normal ${changeFontSize}px Montserrat`;
       ctx.fillText(
         changeText,
-        cellX + cellSize / 2,
+        cellX + cellWidth / 2,
         startY + finalSymbolHeight + lineGap + finalChangeHeight / 2
       );
 
@@ -314,21 +315,21 @@ export default function HeatMapCanvas({
     };
 
     // ==================================================================
-    // STEP 6: Draw all heat map cells (static redraw, no animation loop needed)
+    // STEP 5: Draw all heat map cells (static redraw, no animation loop needed)
     // ==================================================================
     const drawHeatMap = () => {
       ctx.clearRect(0, 0, logicalWidth, logicalHeight);
 
       cells.forEach((cell) => {
-        const { x, y, size, stock } = cell;
-        const cellColor = getBoxColor(stock.change);
+        const { x, y, width, height, stock } = cell;
+        const cellColor = getCellColor(stock.change);
 
         // Check if mouse is hovering over this cell
         const isHovered =
           mousePosRef.current.x >= x &&
-          mousePosRef.current.x < x + size &&
+          mousePosRef.current.x < x + width &&
           mousePosRef.current.y >= y &&
-          mousePosRef.current.y < y + size;
+          mousePosRef.current.y < y + height;
 
         // Check if this cell matches the search term
         const isSearchHit =
@@ -339,7 +340,7 @@ export default function HeatMapCanvas({
         if (isHovered && !isSearchHit) {
           ctx.save();
           ctx.beginPath();
-          ctx.rect(x, y, size, size);
+          ctx.rect(x, y, width, height);
           ctx.strokeStyle = '#ffffff';
           ctx.lineWidth = Math.max(1, 2);
           ctx.shadowBlur = 10;
@@ -353,7 +354,7 @@ export default function HeatMapCanvas({
           const pulse = (Math.sin(Date.now() / 300) + 1) / 2;
           const glowBlur = 15 + pulse * 15;
           ctx.beginPath();
-          ctx.rect(x, y, size, size);
+          ctx.rect(x, y, width, height);
           ctx.strokeStyle = '#ffffff';
           ctx.lineWidth = 2 + pulse * 2;
           ctx.shadowBlur = glowBlur;
@@ -365,7 +366,7 @@ export default function HeatMapCanvas({
         // Main heat map cell body (colored by percentage change)
         ctx.save();
         ctx.beginPath();
-        ctx.rect(x, y, size, size);
+        ctx.rect(x, y, width, height);
         ctx.fillStyle = cellColor;
         ctx.fill();
         ctx.restore();
@@ -373,21 +374,21 @@ export default function HeatMapCanvas({
         // Thin border between cells so they are visually separated
         ctx.save();
         ctx.beginPath();
-        ctx.rect(x, y, size, size);
+        ctx.rect(x, y, width, height);
         ctx.strokeStyle = 'rgba(0, 0, 0, 0.25)';
         ctx.lineWidth = 1;
         ctx.stroke();
         ctx.restore();
 
         // Draw text inside the cell: stock ticker symbol + percentage change
-        drawCellText(x, y, size, stock);
+        drawCellText(x, y, width, height, stock);
       });
     };
 
     drawHeatMap();
 
     // ==================================================================
-    // STEP 7: Mouse interaction (hover highlight + click to select stock)
+    // STEP 6: Mouse interaction (hover highlight + click to select stock)
     // ==================================================================
     const handleMouseMove = (e: MouseEvent) => {
       const rect = canvas.getBoundingClientRect();
@@ -408,7 +409,7 @@ export default function HeatMapCanvas({
       // Find which cell was clicked
       const clickedCell = cells.find(
         (c) =>
-          clickX >= c.x && clickX < c.x + c.size && clickY >= c.y && clickY < c.y + c.size
+          clickX >= c.x && clickX < c.x + c.width && clickY >= c.y && clickY < c.y + c.height
       );
       if (clickedCell && onStockSelect) {
         onStockSelect(clickedCell.stock);
