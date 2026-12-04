@@ -309,6 +309,7 @@ async function fetchNasdaqEarningsSurprises(symbols: string[]): Promise<TickerFe
  * 3. Fetch recent Insider Trading filings for a set of symbols from Nasdaq.
  * Filters results to only include filings from the past week to upcoming week.
  * These are always historical filings, so isUpcoming is always false.
+ * Only includes trades with a total value (shares * price) exceeding $1,000,000.
  */
 async function fetchNasdaqInsiderTrades(symbols: string[]): Promise<TickerFeedItem[]> {
   const results = await Promise.allSettled(
@@ -332,7 +333,20 @@ async function fetchNasdaqInsiderTrades(symbols: string[]): Promise<TickerFeedIt
         const insiderName = String(row.insider || 'Insider').trim();
         const relation = row.relation ? ` (${row.relation})` : '';
         const action = String(row.transactionType || 'Trade').trim();
-        const shares = row.sharesTraded ? `${row.sharesTraded} shares` : '';
+        const sharesStr = row.sharesTraded ? String(row.sharesTraded).replace(/,/g, '') : '';
+        const shares = sharesStr ? parseFloat(sharesStr) : 0;
+        const priceStr = row.lastPrice && row.lastPrice !== '$0.00' ? String(row.lastPrice).replace('$', '').replace(/,/g, '') : '';
+        const price = priceStr ? parseFloat(priceStr) : 0;
+        
+        // Calculate total transaction value (shares * price)
+        const transactionValue = shares * price;
+        
+        // Filter: Only include insider trades exceeding $1,000,000 in total value
+        // This filters out small trades and focuses on significant insider activity
+        const MIN_INSIDER_TRADE_VALUE = 1_000_000; // $1 million
+        if (transactionValue < MIN_INSIDER_TRADE_VALUE) continue;
+
+        const sharesDisplay = row.sharesTraded ? `${row.sharesTraded} shares` : '';
         const pricePart = row.lastPrice && row.lastPrice !== '$0.00' ? ` @ ${row.lastPrice}` : '';
 
         const filingTimestamp = parseFlexibleDate(row.lastDate);
@@ -345,7 +359,7 @@ async function fetchNasdaqInsiderTrades(symbols: string[]): Promise<TickerFeedIt
           category: 'insider',
           symbol,
           companyName: SYMBOL_NAMES[symbol] || symbol,
-          headline: `${insiderName}${relation}: ${action} ${shares}${pricePart}`.replace(/\s+/g, ' ').trim(),
+          headline: `${insiderName}${relation}: ${action} ${sharesDisplay}${pricePart}`.replace(/\s+/g, ' ').trim(),
           dateLabel: row.lastDate || '',
           source: 'Insider Filing',
           url: row.url
