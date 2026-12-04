@@ -143,7 +143,7 @@ export const SYMBOL_NAMES: Record<string, string> = {
   'GFS': 'GlobalFoundries Inc.',
   'INFQ': 'Infleqtion', // Assuming this is a placeholder or specific to your context
   'NOK': 'Nokia',
-  'SATS': 'EchoStar Corporation',
+  'ECHO': 'EchoStar Corporation',
   'BKSY': 'BlackSky Technology Inc.',
   'FLY': 'Firefly Aerospace', // Note: Firefly is private, ticker is illustrative
   'SPCX': 'SpaceX', // Note: SpaceX is private, ticker is illustrative
