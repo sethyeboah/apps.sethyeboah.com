@@ -113,12 +113,14 @@ export default function HeatMapCanvas({
     // ==================================================================
     const totalTickers = stocks.length;
 
-    // Usable drawing area (respects the bottom-right exclusion zone so cells
-    // never render behind it)
+    // Usable drawing area = the ENTIRE canvas width and height.
+    // We do NOT subtract the exclusion zone here because the timestamp box is
+    // drawn on top of the canvas (absolutely positioned with z-10 in page.tsx),
+    // so cells underneath it are simply covered. This lets cells cover 100%
+    // of the canvas with no right or bottom gaps.
     const zone = exclusionZoneRef.current;
-    const hasZone = !!(zone && zone.width > 0 && zone.height > 0);
-    const usableWidth = hasZone ? Math.max(0, logicalWidth - zone!.width) : logicalWidth;
-    const usableHeight = hasZone ? Math.max(0, logicalHeight - zone!.height) : logicalHeight;
+    const usableWidth = logicalWidth;
+    const usableHeight = logicalHeight;
 
     // Guard against a zero-size canvas
     if (usableWidth <= 0 || usableHeight <= 0) return;
@@ -132,10 +134,13 @@ export default function HeatMapCanvas({
     const weights = stocks.map((stock) => Math.max(Math.abs(stock.change), MIN_WEIGHT));
     const totalWeight = weights.reduce((sum, w) => sum + w, 0);
 
-    // Choose grid dimensions so cells are roughly square on average and the
-    // canvas is fully covered (>90%). Every row will fill usableWidth.
-    const numRows = Math.ceil(Math.sqrt(totalTickers * usableHeight / Math.max(usableWidth, 1)));
-    const numCols = Math.ceil(totalTickers / Math.max(numRows, 1));
+    // Choose column count so cells are roughly square, then derive the row count
+    // so that every row is used (no empty rows) and every column is used.
+    // Guarantees: numRows * numCols >= totalTickers and exactly numRows non-empty
+    // rows are needed, so the cells fill usableHeight exactly with no bottom gap,
+    // and every row spans the full usableWidth with no right gap.
+    const numCols = Math.ceil(Math.sqrt(totalTickers * usableWidth / Math.max(usableHeight, 1)));
+    const numRows = Math.ceil(totalTickers / Math.max(numCols, 1));
     const rowHeight = usableHeight / numRows;
 
     // Describe a placed cell
