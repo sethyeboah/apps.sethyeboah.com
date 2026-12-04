@@ -1389,9 +1389,6 @@ export default function StockBubbles() {
         />
       </div>
 
-      {/* Single-Line Stocks News, Earnings & Insider Trading Ticker Bar (Between Header and Bubble Canvas) */}
-      <StockNewsTickerBar onSelectSymbol={handleTickerSymbolSelect} />
-
       {/* Main Workspace Area (Left Vertical Menu Bar + Canvas Viewport) */}
       <div className="relative w-full flex-1 overflow-hidden flex flex-row">
         {/* Left Vertical Menu Bar */}
@@ -2086,6 +2083,9 @@ export default function StockBubbles() {
         )}
         </div>
       </div>
+
+      {/* Single-Line Stocks News, Earnings & Insider Trading Ticker Bar (Below Bubbles Canvas) */}
+      <StockNewsTickerBar onSelectSymbol={handleTickerSymbolSelect} />
 
       {/* Mobile Footer with Timeframes */}
       <div id="mobile-timeframe-footer" className="md:hidden bg-black p-2 z-20 border-t border-gray-800 shrink-0">

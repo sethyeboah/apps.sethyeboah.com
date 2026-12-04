@@ -42,7 +42,7 @@ const FEED_REFRESH_INTERVAL_MS = 60_000;
 /**
  * StockNewsTickerBar
  *
- * Single-line horizontal ticker bar rendered between the page header and the bubble canvas.
+ * Single-line horizontal ticker bar rendered below the bubbles canvas (at bottom of page).
  * - Fetches live news, earnings reports, and insider trading news for stocks in the stocks list.
  * - Strictly alternates items across: News -> Earnings -> Insider -> News -> Earnings -> Insider.
  * - Uses white text across all elements, white rectangle borders around news types and stock tickers,
