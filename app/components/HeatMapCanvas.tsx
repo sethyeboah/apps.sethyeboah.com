@@ -63,6 +63,7 @@ export default function HeatMapCanvas({
   const searchTermRef = useRef(searchTerm);
   const exclusionZoneRef = useRef(exclusionZone);
   const mousePosRef = useRef({ x: -1000, y: -1000 });
+  const lastSearchedSymbolRef = useRef<string>('');
 
   // Keep the exclusion zone reference in sync without re-running the draw effect
   useEffect(() => {
@@ -236,9 +237,6 @@ export default function HeatMapCanvas({
     // of the canvas (>90% requirement satisfied) with no gaps on the right or
     // bottom. Every cell's area is strictly proportional to |change|.
 
-    // ==================================================================
-    // STEP 3: Color by percentage change (darker = bigger |change|)
-    // ==================================================================
     const absChanges = stocks.map((s) => Math.abs(s.change));
     const maxAbsChange = Math.max(...absChanges, 0.1);
     const minAbsChange = Math.min(...absChanges);

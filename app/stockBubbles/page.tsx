@@ -891,6 +891,7 @@ export default function StockBubbles() {
 
   // Handler function to switch timeframe and trigger appropriate logic
   const handleTimeframeChange = useCallback((timeframe: string) => {
+    activeTimeframeRef.current = timeframe;
     setActiveTimeframe(timeframe);
     setProgress(0); // Reset polling progress bar immediately
     setRedrawnStockCount(0); // Reset redrawn bubble counter every time a new timeframe is selected
