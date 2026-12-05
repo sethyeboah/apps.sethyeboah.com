@@ -160,9 +160,6 @@ export default function HeatMapCanvas({
       index: number;
     }
 
-    // Uniform row height: every row has the same height.
-    const uniformRowHeight = usableHeight / estimatedNumRows;
-
     // Total width budget across all rows = estimatedNumRows * usableWidth.
     // Distribute it across cells proportional to weight, so a cell's width is
     // STRICTLY proportional to |change|. Bigger |change| => wider cell, always.
@@ -171,40 +168,40 @@ export default function HeatMapCanvas({
       (weight) => (weight / totalWeight) * totalWidthBudget
     );
 
-    const cells: PlacedCell[] = [];
-    let stockIndex = 0;
-    let cursorY = 0;
-    let rowIndex = 0;
-
-    // Greedy row packing: walk sorted stocks (biggest first) and fill each row
-    // left-to-right until its accumulated width reaches usableWidth. Bigger
-    // cells land in the top rows; smaller cells fall to the bottom rows.
-    while (stockIndex < totalTickers && rowIndex < estimatedNumRows) {
-      const rowY = cursorY;
-      const rowStockIndices: number[] = [];
+    // First pass: greedily group sorted stocks into rows based on global widths.
+    // No row cap here so no stock is dropped, even very small ones.
+    const rowGroups: number[][] = [];
+    let cursorStockIndex = 0;
+    while (cursorStockIndex < totalTickers) {
+      const group: number[] = [];
       let accumulatedWidth = 0;
-
-      while (stockIndex < totalTickers) {
-        const nextWidth = globalCellWidths[stockIndex];
-        // If adding this cell would overflow the row (and row already has at
-        // least one cell), start a new row.
-        if (rowStockIndices.length > 0 && accumulatedWidth + nextWidth > usableWidth) {
+      while (cursorStockIndex < totalTickers) {
+        const nextWidth = globalCellWidths[cursorStockIndex];
+        if (group.length > 0 && accumulatedWidth + nextWidth > usableWidth) {
           break;
         }
-        rowStockIndices.push(stockIndex);
+        group.push(cursorStockIndex);
         accumulatedWidth += nextWidth;
-        stockIndex++;
-        // Stop a row once it is full
+        cursorStockIndex++;
         if (accumulatedWidth >= usableWidth) break;
       }
+      rowGroups.push(group);
+    }
 
-      // Place cells in this row; last cell absorbs rounding remainder so the
-      // row sums exactly to usableWidth (no horizontal gaps).
+    // Uniform row height across all rows.
+    const actualNumRows = Math.max(rowGroups.length, 1);
+    const uniformRowHeight = usableHeight / actualNumRows;
+
+    const cells: PlacedCell[] = [];
+    let cursorY = 0;
+
+    for (const group of rowGroups) {
+      const rowY = cursorY;
       let cursorX = 0;
-      for (let c = 0; c < rowStockIndices.length; c++) {
-        const idx = rowStockIndices[c];
+      for (let c = 0; c < group.length; c++) {
+        const idx = group[c];
         const width =
-          c === rowStockIndices.length - 1
+          c === group.length - 1
             ? usableWidth - cursorX
             : globalCellWidths[idx];
 
@@ -219,9 +216,7 @@ export default function HeatMapCanvas({
 
         cursorX += width;
       }
-
       cursorY += uniformRowHeight;
-      rowIndex++;
     }
 
     // At this point every row spans usableWidth and all rows together span
