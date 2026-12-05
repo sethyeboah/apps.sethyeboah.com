@@ -197,13 +197,25 @@ export default function HeatMapCanvas({
 
     for (const group of rowGroups) {
       const rowY = cursorY;
+      // Sum the raw proportional widths of cells in this row.
+      const rowRawWidth = group.reduce(
+        (sum, idx) => sum + globalCellWidths[idx],
+        0
+      );
+      // Scale factor makes the row fill usableWidth exactly while preserving
+      // relative widths between cells (avoids dumping all leftover space into
+      // the last cell, which previously made the smallest cell look huge).
+      const rowScaleFactor = rowRawWidth > 0 ? usableWidth / rowRawWidth : 1;
+
       let cursorX = 0;
       for (let c = 0; c < group.length; c++) {
         const idx = group[c];
+        const rawWidth = globalCellWidths[idx];
+        // Last cell absorbs any rounding remainder so the row sums exactly.
         const width =
           c === group.length - 1
             ? usableWidth - cursorX
-            : globalCellWidths[idx];
+            : rawWidth * rowScaleFactor;
 
         cells.push({
           x: cursorX,
