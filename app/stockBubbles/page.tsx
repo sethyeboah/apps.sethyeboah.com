@@ -1937,13 +1937,13 @@ export default function StockBubbles() {
                 // Scale relative to global performance for consistency
                 const maxAbsChange = Math.max(...stocks.map(s => Math.abs(s.change)), 0.1);
 
-                const renderStockBar = (stock: Stock) => {
+                const renderStockBar = (stock: Stock, index: number) => {
                     const isPositive = stock.change >= 0;
                     const barWidth = (Math.abs(stock.change) / maxAbsChange) * 50;
   
                     return (
                       <div
-                        key={stock.symbol}
+                        key={`${stock.symbol}-${index}`}
                         className="flex items-center gap-2 py-1 px-2 hover:bg-white/5 rounded-lg transition-colors cursor-pointer group"
                         onClick={() => setSelectedStock(stock)}
                       >
@@ -1975,16 +1975,16 @@ export default function StockBubbles() {
                     <>
                       {/* Single column on mobile */}
                       <div className="md:hidden">
-                        {rankedStocks.map(renderStockBar)}
+{rankedStocks.map((stock, index) => renderStockBar(stock, index))}
                       </div>
                       {/* Two columns on desktop */}
                       <div className="hidden md:block overflow-y-auto custom-scrollbar border border-gray-800 rounded-xl bg-gray-900/10 p-2 sm:p-4">
                         <h3 className="text-gray-400 text-xs font-semibold uppercase tracking-wider mb-2 px-2">Gainers</h3>
-                        {gainers.map(renderStockBar)}
+                        {gainers.map((stock, index) => renderStockBar(stock, index))}
                       </div>
                       <div className="hidden md:block overflow-y-auto custom-scrollbar border border-gray-800 rounded-xl bg-gray-900/10 p-2 sm:p-4">
                         <h3 className="text-gray-400 text-xs font-semibold uppercase tracking-wider mb-2 px-2">Losers</h3>
-                        {losers.map(renderStockBar)}
+                        {losers.map((stock, index) => renderStockBar(stock, index))}
                       </div>
                     </>
                   );
@@ -1994,7 +1994,7 @@ export default function StockBubbles() {
                 return (
                   <div className="md:col-span-2">
                      <div className="overflow-y-auto custom-scrollbar border border-gray-800 rounded-xl bg-gray-900/10 p-2 sm:p-4">
-                      {rankedStocks.map(renderStockBar)}
+                      {rankedStocks.map((stock, index) => renderStockBar(stock, index))}
                     </div>
                   </div>
                 );
