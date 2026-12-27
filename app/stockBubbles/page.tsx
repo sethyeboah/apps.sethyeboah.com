@@ -709,92 +709,283 @@ export default function StockBubbles() {
     }
   }, []);
 
+  /**
+   * runATHLogic — Executed when the "ATH" (All-Time High) timeframe is selected.
+   *
+   * Iterates through the stock list (SP500_SYMBOLS) in repeating 60-second sequences,
+   * fetching the past 20 years of 1-month bars from Alpaca to calculate each stock's
+   * percentage change from its most recent monthly close to its 20-year highest 1-month high.
+   *
+   * Step-by-step lifecycle:
+   *  1. End all existing and pending API calls (via AbortController signal from handleTimeframeChange).
+   *  2. Clear all stock bubbles in the canvas only once on entry.
+   *  3. Enter an endless while loop that only breaks when a new timeframe is selected (or aborted).
+   *  4. Inside, run a sequence loop that breaks after 60 seconds or when a new timeframe is selected.
+   *  5. For each stock ticker in the sequence queue:
+   *     a. Fetch 1M bars from 20 years ago to (now - 16 minutes) with adjustment=all, feed=sip, sort=desc, limit=1000.
+   *        - currentPrice = most recent 1-month close (bars[0].c).
+   *        - allTimeHigh  = highest 1-month high (bar.h) across the past 20 years.
+   *     b. On API/data failure: push ticker into failedAPICallTickers, log it to console, and continue to next stock.
+   *     c. Calculate percentageChangeFromCurrentToATH = ((allTimeHigh - currentPrice) / currentPrice) * 100.
+   *     d. Push { symbol, allTimeHigh, percentageChangeFromCurrentToATH } into ATHStockPricesAndPercentages.
+   *     e. Log ATHStockPricesAndPercentages to console.
+   *     f. Redraw the stock's bubble scaled by percentageChangeFromCurrentToATH.
+   *     g. Increment redrawnStockCount by 1 (capped at SP500_SYMBOLS.length).
+   *     h. Set the bubble's price to allTimeHigh.
+   *     i. Set the bubble's percentage change to percentageChangeFromCurrentToATH.
+   *     j. Update the lastUpdated timestamp for this stock in the stock details modal.
+   *     k. Repeat until all tickers in the list are processed or 60 seconds elapse.
+   *  6. In the next 60-second sequence, retry tickers in failedAPICallTickers first,
+   *     then process the remaining stocks to pull fresh data and update existing bubbles.
+   *  7. Update the Last Update Time Indicator Box timestamp.
+   */
   const runATHLogic = useCallback(async (signal?: AbortSignal) => {
     const apiKey = process.env.NEXT_PUBLIC_ALPACA_API_KEY;
     const secretKey = process.env.NEXT_PUBLIC_ALPACA_SECRET_KEY;
-    if (!apiKey || !secretKey) return;
 
-    const athStockPricesAndPercentages: Array<{
-      symbol: string;
-      athPrice: number;
-      percentageChangeToATH: number;
-    }> = [];
+    if (!apiKey || !secretKey) {
+      console.warn('runATHLogic aborted: Alpaca API keys are not configured.');
+      return;
+    }
 
-    const now = new Date();
-    const eightyThreeMonthsAgo = new Date();
-    eightyThreeMonthsAgo.setMonth(now.getMonth() - 83);
-    const start = eightyThreeMonthsAgo.toISOString();
-    const end = now.toISOString();
+    // Step 1: Respect cancellation of existing/pending API calls from prior timeframes
+    // (handleTimeframeChange aborts the previous AbortController before calling runATHLogic).
+    if (signal?.aborted || activeTimeframeRef.current !== 'ATH') {
+      return;
+    }
 
-    for (const symbol of SP500_SYMBOLS) {
-      if (signal?.aborted) return;
+    // Step 2: Clear all stock bubbles in the canvas ONLY ONCE when entering ATH mode
+    setStocks([]);
 
-      try {
-        const url = `https://data.alpaca.markets/v2/stocks/bars?symbols=${symbol}&timeframe=1M&start=${start}&end=${end}&limit=100&adjustment=split&feed=iex&sort=asc`;
-        const response = await fetch(url, {
-          headers: {
-            'APCA-API-KEY-ID': apiKey,
-            'APCA-API-SECRET-KEY': secretKey,
-          },
-          signal,
-        });
+    // Helper: Pause execution until durationMs passes, or resolve immediately if timeframe changes/aborts
+    const sleepWithAbort = (durationMs: number): Promise<void> =>
+      new Promise((resolve) => {
+        if (signal?.aborted || activeTimeframeRef.current !== 'ATH') {
+          resolve();
+          return;
+        }
 
-        if (signal?.aborted) return;
-        if (!response.ok) continue;
+        const handleAbort = () => {
+          clearTimeout(timeoutId);
+          resolve();
+        };
 
-        const data = await response.json();
-        if (signal?.aborted) return;
+        const timeoutId = setTimeout(() => {
+          signal?.removeEventListener('abort', handleAbort);
+          resolve();
+        }, durationMs);
 
-        const bars = data.bars?.[symbol];
+        signal?.addEventListener('abort', handleAbort, { once: true });
+      });
 
-        if (bars && bars.length > 0) {
-          const athPrice = Math.max(...bars.map((b: any) => b.h));
-          const currentPrice = bars[bars.length - 1].c;
-          const percentageChangeToATH = currentPrice !== 0 ? ((athPrice - currentPrice) / currentPrice) * 100 : 0;
+    // Helper: Check whether the ATH loop is still allowed to continue running
+    const isATHTimeframeActive = (): boolean =>
+      !signal?.aborted && activeTimeframeRef.current === 'ATH';
 
-          athStockPricesAndPercentages.push({
-            symbol,
-            athPrice,
-            percentageChangeToATH
+    // Tickers whose API call failed in the previous sequence, queued first for retry next sequence
+    let failedAPICallTickers: string[] = [];
+
+    const SIXTY_SECONDS_MS = 60 * 1000;
+    let sequenceNumber = 0;
+
+    // Step 3: Endless while loop — only breaks when a new timeframe is selected or aborted
+    while (isATHTimeframeActive()) {
+      sequenceNumber += 1;
+      const sequenceStartTime = Date.now();
+
+      // Step 6: Build processing order for this 60-second sequence.
+      // First retry any tickers that failed in the previous sequence, then process remaining tickers.
+      let symbolsToProcess: string[];
+      if (failedAPICallTickers.length > 0) {
+        const failedTickerSet = new Set(failedAPICallTickers);
+        const remainingStockSymbols = SP500_SYMBOLS.filter(
+          (ticker) => !failedTickerSet.has(ticker)
+        );
+        symbolsToProcess = [...failedAPICallTickers, ...remainingStockSymbols];
+        console.log(
+          `[ATH Sequence #${sequenceNumber}] Retrying ${failedAPICallTickers.length} failed ticker(s) first:`,
+          failedAPICallTickers
+        );
+      } else {
+        symbolsToProcess = [...SP500_SYMBOLS];
+      }
+
+      // Reset failedAPICallTickers so this sequence records only failures from the current pass
+      failedAPICallTickers = [];
+
+      // Collects { symbol, allTimeHigh, percentageChangeFromCurrentToATH } for this sequence
+      const ATHStockPricesAndPercentages: Array<{
+        symbol: string;
+        allTimeHigh: number;
+        percentageChangeFromCurrentToATH: number;
+      }> = [];
+
+      let symbolIndex = 0;
+
+      // Step 4: Loop that only breaks after 60 seconds elapse or when a new timeframe is selected
+      while (symbolIndex < symbolsToProcess.length) {
+        if (!isATHTimeframeActive()) {
+          break;
+        }
+
+        if (Date.now() - sequenceStartTime >= SIXTY_SECONDS_MS) {
+          console.log(
+            `[ATH Sequence #${sequenceNumber}] 60 seconds elapsed; moving to next 60-second sequence.`
+          );
+          break;
+        }
+
+        const symbol = symbolsToProcess[symbolIndex];
+        symbolIndex += 1;
+
+        try {
+          // Step 5a: Build dynamic timestamps:
+          // - endTime: current time minus 16 minutes (delayed SIP feed window)
+          // - startTime: 20 years prior to current time
+          const currentTime = new Date();
+          const endTime = new Date(currentTime.getTime() - 16 * 60 * 1000);
+          const startTime = new Date(currentTime.getTime());
+          startTime.setFullYear(startTime.getFullYear() - 20);
+
+          const startTimeISO = startTime.toISOString();
+          const endTimeISO = endTime.toISOString();
+
+          // Fetch 1-month bars over the past 20 years (sort=desc puts most recent bar at index 0)
+          const monthlyBarsUrl = `https://data.alpaca.markets/v2/stocks/bars?symbols=${symbol}&timeframe=1M&start=${startTimeISO}&end=${endTimeISO}&limit=1000&adjustment=all&feed=sip&sort=desc`;
+
+          const monthlyBarsResponse = await fetch(monthlyBarsUrl, {
+            headers: {
+              'APCA-API-KEY-ID': apiKey,
+              'APCA-API-SECRET-KEY': secretKey,
+            },
+            signal,
           });
 
-          console.log('athStockPricesAndPercentages:', athStockPricesAndPercentages);
+          if (!isATHTimeframeActive()) {
+            break;
+          }
 
-          if (signal?.aborted) return;
+          if (!monthlyBarsResponse.ok) {
+            throw new Error(
+              `1M bars API call failed for ${symbol}: HTTP ${monthlyBarsResponse.status}`
+            );
+          }
 
-          setStocks((prev) => {
-            // Update the Last Updated Time for this specific stock in the modal
-            const currentUpdateTime = new Date();
+          const monthlyBarsData = await monthlyBarsResponse.json();
+          if (!isATHTimeframeActive()) {
+            break;
+          }
+
+          const monthlyBars = monthlyBarsData?.bars?.[symbol];
+          if (!Array.isArray(monthlyBars) || monthlyBars.length === 0) {
+            throw new Error(`No 1M bars returned for ${symbol}`);
+          }
+
+          // With sort=desc, index 0 is the most recent 1-month bar close
+          const currentPrice: number = monthlyBars[0].c;
+
+          // Highest 1-month high price (bar.h) across all returned monthly bars in the past 20 years
+          const allTimeHigh: number = Math.max(
+            ...monthlyBars.map((bar: { h: number }) => bar.h)
+          );
+
+          if (!Number.isFinite(currentPrice) || !Number.isFinite(allTimeHigh)) {
+            throw new Error(
+              `Invalid price data for ${symbol}: currentPrice=${currentPrice}, allTimeHigh=${allTimeHigh}`
+            );
+          }
+
+          // Step 5c: Calculate percentage change from currentPrice to allTimeHigh
+          const percentageChangeFromCurrentToATH: number =
+            currentPrice !== 0
+              ? ((allTimeHigh - currentPrice) / currentPrice) * 100
+              : 0;
+
+          // Step 5d: Store symbol, allTimeHigh, and percentageChangeFromCurrentToATH
+          ATHStockPricesAndPercentages.push({
+            symbol,
+            allTimeHigh,
+            percentageChangeFromCurrentToATH,
+          });
+
+          // Step 5e: Print ATHStockPricesAndPercentages array to console
+          console.log('ATHStockPricesAndPercentages:', ATHStockPricesAndPercentages);
+
+          if (!isATHTimeframeActive()) {
+            break;
+          }
+
+          const currentUpdateTime = new Date();
+
+          // Steps 5f, 5h, 5i, 5j: Redraw bubble for this stock scaled by percentageChangeFromCurrentToATH,
+          // set displayed price to allTimeHigh, set displayed percentage to percentageChangeFromCurrentToATH,
+          // and store the updated lastUpdated timestamp for this stock.
+          setStocks((previousStocks) => {
             const updatedStockItem: Stock = {
               symbol,
               name: SYMBOL_NAMES[symbol] || symbol,
-              price: currentPrice,
-              change: percentageChangeToATH,
-              prevClose: athPrice,
+              price: allTimeHigh,                       // Step 5h: bubble price = allTimeHigh
+              change: percentageChangeFromCurrentToATH, // Step 5i: bubble percentage = percentageChangeFromCurrentToATH
+              prevClose: allTimeHigh,
               marketCap: 1000000000000,
-              lastUpdated: currentUpdateTime, // Store the update time for this stock
+              lastUpdated: currentUpdateTime,           // Step 5j: modal lastUpdated timestamp
             };
 
-            const existingIndex = prev.findIndex((s) => s.symbol === symbol);
-            if (existingIndex >= 0) {
-              const nextList = [...prev];
-              nextList[existingIndex] = updatedStockItem;
-              return nextList;
+            const existingStockIndex = previousStocks.findIndex(
+              (stock) => stock.symbol === symbol
+            );
+            if (existingStockIndex >= 0) {
+              const nextStocksList = [...previousStocks];
+              nextStocksList[existingStockIndex] = updatedStockItem;
+              return nextStocksList;
             }
-            return [...prev, updatedStockItem];
+            return [...previousStocks, updatedStockItem];
           });
 
-          // Increment counter of redrawn stock bubbles, stopping when total stocks reached
-          setRedrawnStockCount((prev) => (prev < SP500_SYMBOLS.length ? prev + 1 : SP500_SYMBOLS.length));
+          // Step 5j: If this stock's detail modal is currently open, keep its timestamp and values in sync
+          setSelectedStock((previousSelected) =>
+            previousSelected && previousSelected.symbol === symbol
+              ? {
+                  ...previousSelected,
+                  price: allTimeHigh,
+                  change: percentageChangeFromCurrentToATH,
+                  prevClose: allTimeHigh,
+                  lastUpdated: currentUpdateTime,
+                }
+              : previousSelected
+          );
 
-          // Update the timestamp of the last data update
-          setLastUpdateTime(new Date());
+          // Step 5g: Increment redrawn counter by 1 unless it has reached total stocks in the list
+          setRedrawnStockCount((previousCount) =>
+            previousCount < SP500_SYMBOLS.length
+              ? previousCount + 1
+              : SP500_SYMBOLS.length
+          );
+
+          // Step 7: Update the time in the Last Update Time Indicator Box
+          setLastUpdateTime(currentUpdateTime);
+        } catch (stockError: any) {
+          // Exit cleanly if the request was cancelled by a timeframe switch or component unmount
+          if (stockError?.name === 'AbortError' || !isATHTimeframeActive()) {
+            return;
+          }
+
+          // Step 5b: Record failed ticker for retry in the next 60-second sequence and log the array
+          if (!failedAPICallTickers.includes(symbol)) {
+            failedAPICallTickers.push(symbol);
+          }
+          console.warn(
+            `[ATH Sequence #${sequenceNumber}] API call failed for ${symbol}:`,
+            stockError?.message || stockError
+          );
+          console.log('failedAPICallTickers:', failedAPICallTickers);
         }
-      } catch (err: any) {
-        if (err?.name === 'AbortError' || signal?.aborted) {
-          return;
-        }
-        console.error(`Error in ATH logic for ${symbol}:`, err);
+      }
+
+      // If all tickers completed in under 60 seconds, wait the remainder of the 60-second window
+      const elapsedTimeMs = Date.now() - sequenceStartTime;
+      if (elapsedTimeMs < SIXTY_SECONDS_MS && isATHTimeframeActive()) {
+        await sleepWithAbort(SIXTY_SECONDS_MS - elapsedTimeMs);
       }
     }
   }, []);
