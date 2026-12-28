@@ -510,112 +510,149 @@ export default function StockBubbles() {
   }, []);
 
   /**
-   * runOneDayLogic — Called when "1D" timeframe is selected.
+   * runOneDayLogic — Executed when the "1D" (1-Day) timeframe is selected.
    *
-   * Performs percentage change calculation comparing the most recent 1D bar close (currentPrice)
-   * to the previous 1D bar close (lastDaysClose) for each stock.
+   * Iterates through the stock list (SP500_SYMBOLS) in repeating 60-second sequences,
+   * fetching the past 30 days of 1D bars from Alpaca to calculate each stock's
+   * percentage change from the previous 1D close to the most recent 1D close.
    *
-   * Flow:
-   *  1. Aborts if signal already cancelled. Canvas was already cleared by handleTimeframeChange.
-   *  2. Clears all stock bubbles in the canvas once.
-   *  3. Endless while loop: breaks only when a new timeframe is selected or signal aborted.
-   *  4. Inner for-loop: breaks after 60 seconds or when a new timeframe is selected.
-   *  5. For each stock:
-   *     a. Fetches 1D bars (sort=desc), index 0 = most recent = currentPrice, index 1 = previous = lastDaysClose.
-   *     b. On API failure, records ticker in failedAPICallTickers for retry next pass.
-   *     c. Calculates percentage change: ((currentPrice - lastDaysClose) / lastDaysClose) * 100.
-   *     d. Stores result in liveStockPricesAndPercentages array.
-   *     e. Prints liveStockPricesAndPercentages to console.
-   *     f. Redraws bubble with size per percentageChangeFromLastToCurrent.
-   *     g. Increments redrawn counter by 1 (up to total stocks).
-   *     h. Displays lastDaysClose as bubble price.
-   *     i. Displays percentageChangeFromLastToCurrent as bubble percentage.
-   *    j. Updates the lastUpdated timestamp for this stock in the stock modal.
-   *     j. Repeats until all stocks in current pass are processed.
-   *  6. In subsequent 60-second sequences, retries failed tickers first before other stocks.
-   *  7. Updates the timestamp in the Last Update Time Indicator Box.
+   * Step-by-step lifecycle:
+   *  1. End all existing and pending API calls (via AbortController signal from handleTimeframeChange).
+   *  2. Clear all stock bubbles in the canvas only once on entry.
+   *  3. Enter an endless while loop that only breaks when a new timeframe is selected (or aborted).
+   *  4. Inside, run a sequence loop that breaks after 60 seconds or when a new timeframe is selected.
+   *  5. For each stock ticker in the sequence queue:
+   *     a. Fetch 1D bars from 30 days ago to (now - 16 minutes) with adjustment=all, feed=sip, sort=desc, limit=30.
+   *        - currentPrice  = most recent 1D close (bars[0].c).
+   *        - lastDaysClose = previous 1D close (bars[1].c).
+   *     b. On API/data failure: push ticker into failedAPICallTickers, log it to console, and continue to next stock.
+   *     c. Calculate percentageChangeFromLastToCurrent = ((currentPrice - lastDaysClose) / lastDaysClose) * 100.
+   *     d. Push { symbol, lastDaysClose, percentageChangeFromLastToCurrent } into OneDayStockPricesAndPercentages.
+   *     e. Log OneDayStockPricesAndPercentages to console.
+   *     f. Redraw the stock's bubble scaled by percentageChangeFromLastToCurrent.
+   *     g. Increment redrawnStockCount by 1 (capped at SP500_SYMBOLS.length).
+   *     h. Set the bubble's price to lastDaysClose.
+   *     i. Set the bubble's percentage change to percentageChangeFromLastToCurrent.
+   *     j. Update the lastUpdated timestamp for this stock in the stock details modal.
+   *     k. Repeat until all tickers in the list are processed or 60 seconds elapse.
+   *  6. In the next 60-second sequence, retry tickers in failedAPICallTickers first,
+   *     then process the remaining stocks to pull fresh data and update existing bubbles.
+   *  7. Update the Last Update Time Indicator Box timestamp.
    */
   const runOneDayLogic = useCallback(async (signal?: AbortSignal) => {
     const apiKey = process.env.NEXT_PUBLIC_ALPACA_API_KEY;
     const secretKey = process.env.NEXT_PUBLIC_ALPACA_SECRET_KEY;
+
     if (!apiKey || !secretKey) {
-      console.warn('Alpaca API keys are missing for runOneDayLogic');
+      console.warn('runOneDayLogic aborted: Alpaca API keys are not configured.');
       return;
     }
 
-    // Step 1: Check if signal was already aborted before starting
-    if (signal?.aborted) return;
+    // Step 1: Respect cancellation of existing/pending API calls from prior timeframes
+    // (handleTimeframeChange aborts the previous AbortController before calling runOneDayLogic).
+    if (signal?.aborted || activeTimeframeRef.current !== '1D') {
+      return;
+    }
 
-    // Step 2: Clear all stock bubbles in the canvas ONLY ONCE
+    // Step 2: Clear all stock bubbles in the canvas ONLY ONCE when entering 1D mode
     setStocks([]);
 
-    // Helper: sleep that resolves immediately when the abort signal fires
-    const sleepWithAbort = (ms: number) =>
-      new Promise<void>((resolve) => {
-        if (signal?.aborted) return resolve();
-        const timer = setTimeout(() => resolve(), ms);
-        signal?.addEventListener('abort', () => {
-          clearTimeout(timer);
+    // Helper: Pause execution until durationMs passes, or resolve immediately if timeframe changes/aborts
+    const sleepWithAbort = (durationMs: number): Promise<void> =>
+      new Promise((resolve) => {
+        if (signal?.aborted || activeTimeframeRef.current !== '1D') {
           resolve();
-        }, { once: true });
+          return;
+        }
+
+        const handleAbort = () => {
+          clearTimeout(timeoutId);
+          resolve();
+        };
+
+        const timeoutId = setTimeout(() => {
+          signal?.removeEventListener('abort', handleAbort);
+          resolve();
+        }, durationMs);
+
+        signal?.addEventListener('abort', handleAbort, { once: true });
       });
 
-    // Array to record tickers whose API calls fail, for retrying in the subsequent 60-second sequence
+    // Helper: Check whether the 1D loop is still allowed to continue running
+    const isOneDayTimeframeActive = (): boolean =>
+      !signal?.aborted && activeTimeframeRef.current === '1D';
+
+    // Tickers whose API call failed in the previous sequence, queued first for retry next sequence
     let failedAPICallTickers: string[] = [];
 
-    // Step 3: Endless while loop — only breaks when a new timeframe is selected or signal is aborted
-    while (!signal?.aborted && activeTimeframeRef.current === '1D') {
-      const loopStartTime = Date.now();
-      const SIXTY_SECONDS_MS = 60 * 1000;
+    const SIXTY_SECONDS_MS = 60 * 1000;
+    let sequenceNumber = 0;
 
-      // Step 6: Determine execution queue for this 60-second sequence:
-      // First retry any failed tickers from previous pass, followed by remaining tickers
+    // Step 3: Endless while loop — only breaks when a new timeframe is selected or aborted
+    while (isOneDayTimeframeActive()) {
+      sequenceNumber += 1;
+      const sequenceStartTime = Date.now();
+
+      // Step 6: Build processing order for this 60-second sequence.
+      // First retry any tickers that failed in the previous sequence, then process remaining tickers.
       let symbolsToProcess: string[];
       if (failedAPICallTickers.length > 0) {
-        const failedSet = new Set(failedAPICallTickers);
-        const remainingSymbols = SP500_SYMBOLS.filter((s) => !failedSet.has(s));
-        symbolsToProcess = [...failedAPICallTickers, ...remainingSymbols];
+        const failedTickerSet = new Set(failedAPICallTickers);
+        const remainingStockSymbols = SP500_SYMBOLS.filter(
+          (ticker) => !failedTickerSet.has(ticker)
+        );
+        symbolsToProcess = [...failedAPICallTickers, ...remainingStockSymbols];
+        console.log(
+          `[1D Sequence #${sequenceNumber}] Retrying ${failedAPICallTickers.length} failed ticker(s) first:`,
+          failedAPICallTickers
+        );
       } else {
         symbolsToProcess = [...SP500_SYMBOLS];
       }
 
-      // Reset failed tickers list for the new sequence pass
+      // Reset failedAPICallTickers so this sequence records only failures from the current pass
       failedAPICallTickers = [];
 
-      // Array holding stock prices and percentage changes for logging
-      const liveStockPricesAndPercentages: Array<{
+      // Collects { symbol, lastDaysClose, percentageChangeFromLastToCurrent } for this sequence
+      const OneDayStockPricesAndPercentages: Array<{
         symbol: string;
         lastDaysClose: number;
         percentageChangeFromLastToCurrent: number;
       }> = [];
 
-      // Step 4: Inner loop that breaks after 60 seconds or if a new timeframe is selected
-      for (const symbol of symbolsToProcess) {
-        // Break out immediately if new timeframe selected or aborted
-        if (signal?.aborted || activeTimeframeRef.current !== '1D') {
+      let symbolIndex = 0;
+
+      // Step 4: Loop that only breaks after 60 seconds elapse or when a new timeframe is selected
+      while (symbolIndex < symbolsToProcess.length) {
+        if (!isOneDayTimeframeActive()) {
           break;
         }
 
-        // Break out of current stock iteration if 60 seconds have elapsed
-        if (Date.now() - loopStartTime >= SIXTY_SECONDS_MS) {
-          console.log('60 seconds elapsed in 1D sequence; breaking into next sequence.');
+        if (Date.now() - sequenceStartTime >= SIXTY_SECONDS_MS) {
+          console.log(
+            `[1D Sequence #${sequenceNumber}] 60 seconds elapsed; moving to next 60-second sequence.`
+          );
           break;
         }
+
+        const symbol = symbolsToProcess[symbolIndex];
+        symbolIndex += 1;
 
         try {
-          // Dynamic timestamps for API query:
-          // End time: current time minus 16 minutes
-          const now = new Date();
-          const endTime = new Date(now.getTime() - 16 * 60 * 1000);
-          const endStr = endTime.toISOString();
+          // Step 5a: Build dynamic timestamps:
+          // - endTime: current time minus 16 minutes (delayed SIP feed window)
+          // - startTime: 30 days prior to current time
+          const currentTime = new Date();
+          const endTime = new Date(currentTime.getTime() - 16 * 60 * 1000);
+          const startTime = new Date(currentTime.getTime() - 30 * 24 * 60 * 60 * 1000);
 
-          // Start time for 1D bars: 30 days ago from end time
-          const thirtyDaysAgo = new Date(endTime.getTime() - 30 * 24 * 60 * 60 * 1000);
-          const start30DaysStr = thirtyDaysAgo.toISOString();
+          const startTimeISO = startTime.toISOString();
+          const endTimeISO = endTime.toISOString();
 
-          // Step 5a: Get the most recent and previous one day close (1D bars, sort=desc)
-          const dailyUrl = `https://data.alpaca.markets/v2/stocks/bars?symbols=${symbol}&timeframe=1D&start=${start30DaysStr}&end=${endStr}&limit=30&adjustment=all&feed=sip&sort=desc`;
-          const dailyResponse = await fetch(dailyUrl, {
+          // Fetch 1-day bars over the past 30 days (sort=desc puts most recent bar at index 0)
+          const dailyBarsUrl = `https://data.alpaca.markets/v2/stocks/bars?symbols=${symbol}&timeframe=1D&start=${startTimeISO}&end=${endTimeISO}&limit=30&adjustment=all&feed=sip&sort=desc`;
+
+          const dailyBarsResponse = await fetch(dailyBarsUrl, {
             headers: {
               'APCA-API-KEY-ID': apiKey,
               'APCA-API-SECRET-KEY': secretKey,
@@ -623,23 +660,37 @@ export default function StockBubbles() {
             signal,
           });
 
-          if (signal?.aborted || activeTimeframeRef.current !== '1D') break;
-
-          if (!dailyResponse.ok) {
-            throw new Error(`Daily bars request failed for ${symbol}: HTTP ${dailyResponse.status}`);
+          if (!isOneDayTimeframeActive()) {
+            break;
           }
 
-          const dailyData = await dailyResponse.json();
-          if (signal?.aborted || activeTimeframeRef.current !== '1D') break;
-
-          const dailyBars = dailyData.bars?.[symbol];
-          if (!dailyBars || dailyBars.length < 2) {
-            throw new Error(`Need at least 2 daily bars for ${symbol}, got ${dailyBars?.length ?? 0}`);
+          if (!dailyBarsResponse.ok) {
+            throw new Error(
+              `1D bars API call failed for ${symbol}: HTTP ${dailyBarsResponse.status}`
+            );
           }
 
-          // With sort=desc: index 0 = most recent = currentPrice, index 1 = previous = lastDaysClose
+          const dailyBarsData = await dailyBarsResponse.json();
+          if (!isOneDayTimeframeActive()) {
+            break;
+          }
+
+          const dailyBars = dailyBarsData?.bars?.[symbol];
+          if (!Array.isArray(dailyBars) || dailyBars.length < 2) {
+            throw new Error(
+              `Need at least 2 daily bars for ${symbol}, received ${dailyBars?.length ?? 0}`
+            );
+          }
+
+          // With sort=desc: index 0 = most recent 1D close, index 1 = previous 1D close
           const currentPrice: number = dailyBars[0].c;
           const lastDaysClose: number = dailyBars[1].c;
+
+          if (!Number.isFinite(currentPrice) || !Number.isFinite(lastDaysClose)) {
+            throw new Error(
+              `Invalid price data for ${symbol}: currentPrice=${currentPrice}, lastDaysClose=${lastDaysClose}`
+            );
+          }
 
           // Step 5c: Calculate percentage change from lastDaysClose to currentPrice
           const percentageChangeFromLastToCurrent: number =
@@ -647,64 +698,91 @@ export default function StockBubbles() {
               ? ((currentPrice - lastDaysClose) / lastDaysClose) * 100
               : 0;
 
-          // Step 5d: Store in liveStockPricesAndPercentages array
-          liveStockPricesAndPercentages.push({
+          // Step 5d: Store symbol, lastDaysClose, and percentageChangeFromLastToCurrent
+          OneDayStockPricesAndPercentages.push({
             symbol,
             lastDaysClose,
             percentageChangeFromLastToCurrent,
           });
 
-          // Step 5e: Print to console the array liveStockPricesAndPercentages
-          console.log('liveStockPricesAndPercentages (1D):', liveStockPricesAndPercentages);
+          // Step 5e: Print OneDayStockPricesAndPercentages array to console
+          console.log('OneDayStockPricesAndPercentages:', OneDayStockPricesAndPercentages);
 
-          if (signal?.aborted || activeTimeframeRef.current !== '1D') break;
+          if (!isOneDayTimeframeActive()) {
+            break;
+          }
 
-          // Step 5f, 5h, 5i: Redraw bubble with updated price (lastDaysClose) and percentage (percentageChangeFromLastToCurrent)
-          // Step 5j: Update the Last Updated Time for this specific stock in the modal
           const currentUpdateTime = new Date();
-          setStocks((prevStocks) => {
+
+          // Steps 5f, 5h, 5i, 5j: Redraw bubble for this stock scaled by percentageChangeFromLastToCurrent,
+          // set displayed price to lastDaysClose, set displayed percentage to percentageChangeFromLastToCurrent,
+          // and store the updated lastUpdated timestamp for this stock.
+          setStocks((previousStocks) => {
             const updatedStockItem: Stock = {
               symbol,
               name: SYMBOL_NAMES[symbol] || symbol,
-              price: lastDaysClose,                           // Step 5h: bubble price = lastDaysClose
-              change: percentageChangeFromLastToCurrent,      // Step 5i: bubble percentage = percentageChangeFromLastToCurrent
+              price: lastDaysClose,                      // Step 5h: bubble price = lastDaysClose
+              change: percentageChangeFromLastToCurrent, // Step 5i: bubble percentage = percentageChangeFromLastToCurrent
               prevClose: lastDaysClose,
               marketCap: 1000000000000,
-              lastUpdated: currentUpdateTime, // Store the update time for this stock
+              lastUpdated: currentUpdateTime,            // Step 5j: modal lastUpdated timestamp
             };
 
-            const existingIndex = prevStocks.findIndex((s) => s.symbol === symbol);
-            if (existingIndex >= 0) {
-              const nextList = [...prevStocks];
-              nextList[existingIndex] = updatedStockItem;
-              return nextList;
+            const existingStockIndex = previousStocks.findIndex(
+              (stock) => stock.symbol === symbol
+            );
+            if (existingStockIndex >= 0) {
+              const nextStocksList = [...previousStocks];
+              nextStocksList[existingStockIndex] = updatedStockItem;
+              return nextStocksList;
             }
-            return [...prevStocks, updatedStockItem];
+            return [...previousStocks, updatedStockItem];
           });
 
-          // Step 5g: Increase redrawn counter by 1 unless already at total stocks
-          setRedrawnStockCount((prev) => (prev < SP500_SYMBOLS.length ? prev + 1 : SP500_SYMBOLS.length));
+          // Step 5j: If this stock's detail modal is currently open, keep its timestamp and values in sync
+          setSelectedStock((previousSelected) =>
+            previousSelected && previousSelected.symbol === symbol
+              ? {
+                  ...previousSelected,
+                  price: lastDaysClose,
+                  change: percentageChangeFromLastToCurrent,
+                  prevClose: lastDaysClose,
+                  lastUpdated: currentUpdateTime,
+                }
+              : previousSelected
+          );
 
-          // Step 7: Update time in the Last Update Time Indicator Box
-          setLastUpdateTime(new Date());
+          // Step 5g: Increment redrawn counter by 1 unless it has reached total stocks in the list
+          setRedrawnStockCount((previousCount) =>
+            previousCount < SP500_SYMBOLS.length
+              ? previousCount + 1
+              : SP500_SYMBOLS.length
+          );
+
+          // Step 7: Update the time in the Last Update Time Indicator Box
+          setLastUpdateTime(currentUpdateTime);
         } catch (stockError: any) {
-          if (stockError?.name === 'AbortError' || signal?.aborted || activeTimeframeRef.current !== '1D') {
+          // Exit cleanly if the request was cancelled by a timeframe switch or component unmount
+          if (stockError?.name === 'AbortError' || !isOneDayTimeframeActive()) {
             return;
           }
 
-          // Step 5b: If API call fails, record ticker in failedAPICallTickers, print to console, and proceed to next stock
+          // Step 5b: Record failed ticker for retry in the next 60-second sequence and log the array
           if (!failedAPICallTickers.includes(symbol)) {
             failedAPICallTickers.push(symbol);
           }
-          console.warn(`Error processing 1D data for ${symbol}:`, stockError?.message || stockError);
-          console.log('failedAPICallTickers (1D):', failedAPICallTickers);
+          console.warn(
+            `[1D Sequence #${sequenceNumber}] API call failed for ${symbol}:`,
+            stockError?.message || stockError
+          );
+          console.log('failedAPICallTickers:', failedAPICallTickers);
         }
       }
 
-      // Wait out the remainder of the 60-second window before starting next sequence
-      const elapsed = Date.now() - loopStartTime;
-      if (elapsed < SIXTY_SECONDS_MS && !signal?.aborted && activeTimeframeRef.current === '1D') {
-        await sleepWithAbort(SIXTY_SECONDS_MS - elapsed);
+      // If all tickers completed in under 60 seconds, wait the remainder of the 60-second window
+      const elapsedTimeMs = Date.now() - sequenceStartTime;
+      if (elapsedTimeMs < SIXTY_SECONDS_MS && isOneDayTimeframeActive()) {
+        await sleepWithAbort(SIXTY_SECONDS_MS - elapsedTimeMs);
       }
     }
   }, []);
