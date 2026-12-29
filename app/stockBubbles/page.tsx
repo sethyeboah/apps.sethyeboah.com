@@ -1456,6 +1456,301 @@ export default function StockBubbles() {
     }
   }, []);
 
+  /**
+   * runYTDLogic — Executed when the "YTD" (Year-to-Date) timeframe is selected.
+   *
+   * Iterates through the stock list (SP500_SYMBOLS) in repeating 60-second sequences,
+   * fetching the past 370 days of 1D bars from Alpaca to calculate each stock's
+   * percentage change from the opening price of the first trading day of the current year
+   * to the most recent 1-day close.
+   *
+   * Step-by-step lifecycle:
+   *  1. End all existing and pending API calls (via AbortController signal from handleTimeframeChange).
+   *  2. Clear all stock bubbles in the canvas only once on entry.
+   *  3. Enter an endless while loop that only breaks when a new timeframe is selected (or aborted).
+   *  4. Inside, run a sequence loop that breaks after 60 seconds or when a new timeframe is selected.
+   *  5. For each stock ticker in the sequence queue:
+   *     a. Fetch 1D bars from 370 days ago to (now - 16 minutes) with adjustment=all, feed=sip, sort=desc, limit=370.
+   *        - currentPrice  = most recent 1-day close (dailyBars[0].c).
+   *        - thisYearsOpen = opening price (bar.o) of the first trading day of the current year.
+   *     b. On API/data failure: push ticker into failedAPICallTickers, log it to console, and continue to next stock.
+   *     c. Calculate percentageChangeFromYearsOpenToCurrent = ((currentPrice - thisYearsOpen) / thisYearsOpen) * 100.
+   *     d. Push { symbol, thisYearsOpen, percentageChangeFromYearsOpenToCurrent } into YTDStockPricesAndPercentages.
+   *     e. Log YTDStockPricesAndPercentages to console.
+   *     f. Redraw the stock's bubble scaled by percentageChangeFromYearsOpenToCurrent.
+   *     g. Increment redrawnStockCount by 1 (capped at SP500_SYMBOLS.length).
+   *     h. Set the bubble's price to thisYearsOpen.
+   *     i. Set the bubble's percentage change to percentageChangeFromYearsOpenToCurrent.
+   *     j. Update the lastUpdated timestamp for this stock in the stock details modal.
+   *     k. Repeat until all tickers in the list are processed or 60 seconds elapse.
+   *  6. In the next 60-second sequence, retry tickers in failedAPICallTickers first,
+   *     then process the remaining stocks to pull fresh data and update existing bubbles.
+   *  7. Update the Last Update Time Indicator Box timestamp.
+   */
+  const runYTDLogic = useCallback(async (signal?: AbortSignal) => {
+    const apiKey = process.env.NEXT_PUBLIC_ALPACA_API_KEY;
+    const secretKey = process.env.NEXT_PUBLIC_ALPACA_SECRET_KEY;
+
+    if (!apiKey || !secretKey) {
+      console.warn('runYTDLogic aborted: Alpaca API keys are not configured.');
+      return;
+    }
+
+    // Step 1: Respect cancellation of existing/pending API calls from prior timeframes
+    // (handleTimeframeChange aborts the previous AbortController before calling runYTDLogic).
+    if (signal?.aborted || activeTimeframeRef.current !== 'YTD') {
+      return;
+    }
+
+    // Step 2: Clear all stock bubbles in the canvas ONLY ONCE when entering YTD mode
+    setStocks([]);
+
+    // Helper: Pause execution until durationMs passes, or resolve immediately if timeframe changes/aborts
+    const sleepWithAbort = (durationMs: number): Promise<void> =>
+      new Promise((resolve) => {
+        if (signal?.aborted || activeTimeframeRef.current !== 'YTD') {
+          resolve();
+          return;
+        }
+
+        const handleAbort = () => {
+          clearTimeout(timeoutId);
+          resolve();
+        };
+
+        const timeoutId = setTimeout(() => {
+          signal?.removeEventListener('abort', handleAbort);
+          resolve();
+        }, durationMs);
+
+        signal?.addEventListener('abort', handleAbort, { once: true });
+      });
+
+    // Helper: Check whether the YTD loop is still allowed to continue running
+    const isYTDTimeframeActive = (): boolean =>
+      !signal?.aborted && activeTimeframeRef.current === 'YTD';
+
+    // Tickers whose API call failed in the previous sequence, queued first for retry next sequence
+    let failedAPICallTickers: string[] = [];
+
+    const SIXTY_SECONDS_MS = 60 * 1000;
+    let sequenceNumber = 0;
+
+    // Step 3: Endless while loop — only breaks when a new timeframe is selected or aborted
+    while (isYTDTimeframeActive()) {
+      sequenceNumber += 1;
+      const sequenceStartTime = Date.now();
+
+      // Step 6: Build processing order for this 60-second sequence.
+      // First retry any tickers that failed in the previous sequence, then process remaining tickers.
+      let symbolsToProcess: string[];
+      if (failedAPICallTickers.length > 0) {
+        const failedTickerSet = new Set(failedAPICallTickers);
+        const remainingStockSymbols = SP500_SYMBOLS.filter(
+          (ticker) => !failedTickerSet.has(ticker)
+        );
+        symbolsToProcess = [...failedAPICallTickers, ...remainingStockSymbols];
+        console.log(
+          `[YTD Sequence #${sequenceNumber}] Retrying ${failedAPICallTickers.length} failed ticker(s) first:`,
+          failedAPICallTickers
+        );
+      } else {
+        symbolsToProcess = [...SP500_SYMBOLS];
+      }
+
+      // Reset failedAPICallTickers so this sequence records only failures from the current pass
+      failedAPICallTickers = [];
+
+      // Collects { symbol, thisYearsOpen, percentageChangeFromYearsOpenToCurrent } for this sequence
+      const YTDStockPricesAndPercentages: Array<{
+        symbol: string;
+        thisYearsOpen: number;
+        percentageChangeFromYearsOpenToCurrent: number;
+      }> = [];
+
+      let symbolIndex = 0;
+
+      // Step 4: Loop that only breaks after 60 seconds elapse or when a new timeframe is selected
+      while (symbolIndex < symbolsToProcess.length) {
+        if (!isYTDTimeframeActive()) {
+          break;
+        }
+
+        if (Date.now() - sequenceStartTime >= SIXTY_SECONDS_MS) {
+          console.log(
+            `[YTD Sequence #${sequenceNumber}] 60 seconds elapsed; moving to next 60-second sequence.`
+          );
+          break;
+        }
+
+        const symbol = symbolsToProcess[symbolIndex];
+        symbolIndex += 1;
+
+        try {
+          // Step 5a: Build dynamic timestamps:
+          // - endTime: current time minus 16 minutes (delayed SIP feed window)
+          // - startTime: 370 days prior to current time (covers full calendar year plus buffer)
+          const currentTime = new Date();
+          const endTime = new Date(currentTime.getTime() - 16 * 60 * 1000);
+          const startTime = new Date(currentTime.getTime() - 370 * 24 * 60 * 60 * 1000);
+
+          const startTimeISO = startTime.toISOString();
+          const endTimeISO = endTime.toISOString();
+
+          // Fetch 1-day bars over the past 370 days (sort=desc puts most recent bar at index 0)
+          const dailyBarsUrl = `https://data.alpaca.markets/v2/stocks/bars?symbols=${symbol}&timeframe=1D&start=${startTimeISO}&end=${endTimeISO}&limit=370&adjustment=all&feed=sip&sort=desc`;
+
+          const dailyBarsResponse = await fetch(dailyBarsUrl, {
+            headers: {
+              'APCA-API-KEY-ID': apiKey,
+              'APCA-API-SECRET-KEY': secretKey,
+            },
+            signal,
+          });
+
+          if (!isYTDTimeframeActive()) {
+            break;
+          }
+
+          if (!dailyBarsResponse.ok) {
+            throw new Error(
+              `1D bars API call failed for ${symbol} (YTD view): HTTP ${dailyBarsResponse.status}`
+            );
+          }
+
+          const dailyBarsData = await dailyBarsResponse.json();
+          if (!isYTDTimeframeActive()) {
+            break;
+          }
+
+          const dailyBars = dailyBarsData?.bars?.[symbol];
+          if (!Array.isArray(dailyBars) || dailyBars.length === 0) {
+            throw new Error(`No 1D bars returned for ${symbol} (YTD view)`);
+          }
+
+          // With sort=desc: index 0 is the most recent 1-day bar
+          const mostRecentBar = dailyBars[0];
+          const currentPrice: number = mostRecentBar.c;
+
+          // Identify all bars from the current trading year (using UTC year to match Alpaca timestamps)
+          const currentYear = new Date(mostRecentBar.t).getUTCFullYear();
+          const barsInCurrentYear = dailyBars.filter(
+            (bar: { t: string; o: number }) =>
+              new Date(bar.t).getUTCFullYear() === currentYear
+          );
+
+          if (barsInCurrentYear.length === 0) {
+            throw new Error(
+              `No 1D bars found in year ${currentYear} for ${symbol} (YTD view)`
+            );
+          }
+
+          // Because dailyBars is sorted descending, the last entry in barsInCurrentYear
+          // is the first trading day of the current year
+          const firstTradingDayBar = barsInCurrentYear[barsInCurrentYear.length - 1];
+          const thisYearsOpen: number = firstTradingDayBar.o;
+
+          if (!Number.isFinite(currentPrice) || !Number.isFinite(thisYearsOpen)) {
+            throw new Error(
+              `Invalid price data for ${symbol}: currentPrice=${currentPrice}, thisYearsOpen=${thisYearsOpen}`
+            );
+          }
+
+          // Step 5c: Calculate percentage change from thisYearsOpen to currentPrice
+          const percentageChangeFromYearsOpenToCurrent: number =
+            thisYearsOpen !== 0
+              ? ((currentPrice - thisYearsOpen) / thisYearsOpen) * 100
+              : 0;
+
+          // Step 5d: Store symbol, thisYearsOpen, and percentageChangeFromYearsOpenToCurrent
+          YTDStockPricesAndPercentages.push({
+            symbol,
+            thisYearsOpen,
+            percentageChangeFromYearsOpenToCurrent,
+          });
+
+          // Step 5e: Print YTDStockPricesAndPercentages array to console
+          console.log('YTDStockPricesAndPercentages:', YTDStockPricesAndPercentages);
+
+          if (!isYTDTimeframeActive()) {
+            break;
+          }
+
+          const currentUpdateTime = new Date();
+
+          // Steps 5f, 5h, 5i, 5j: Redraw bubble for this stock scaled by percentageChangeFromYearsOpenToCurrent,
+          // set displayed price to thisYearsOpen, set displayed percentage to percentageChangeFromYearsOpenToCurrent,
+          // and store the updated lastUpdated timestamp for this stock.
+          setStocks((previousStocks) => {
+            const updatedStockItem: Stock = {
+              symbol,
+              name: SYMBOL_NAMES[symbol] || symbol,
+              price: thisYearsOpen,                          // Step 5h: bubble price = thisYearsOpen
+              change: percentageChangeFromYearsOpenToCurrent, // Step 5i: bubble percentage = percentageChangeFromYearsOpenToCurrent
+              prevClose: thisYearsOpen,
+              marketCap: 1000000000000,
+              lastUpdated: currentUpdateTime,                // Step 5j: modal lastUpdated timestamp
+            };
+
+            const existingStockIndex = previousStocks.findIndex(
+              (stock) => stock.symbol === symbol
+            );
+            if (existingStockIndex >= 0) {
+              const nextStocksList = [...previousStocks];
+              nextStocksList[existingStockIndex] = updatedStockItem;
+              return nextStocksList;
+            }
+            return [...previousStocks, updatedStockItem];
+          });
+
+          // Step 5j: If this stock's detail modal is currently open, keep its timestamp and values in sync
+          setSelectedStock((previousSelected) =>
+            previousSelected && previousSelected.symbol === symbol
+              ? {
+                  ...previousSelected,
+                  price: thisYearsOpen,
+                  change: percentageChangeFromYearsOpenToCurrent,
+                  prevClose: thisYearsOpen,
+                  lastUpdated: currentUpdateTime,
+                }
+              : previousSelected
+          );
+
+          // Step 5g: Increment redrawn counter by 1 unless it has reached total stocks in the list
+          setRedrawnStockCount((previousCount) =>
+            previousCount < SP500_SYMBOLS.length
+              ? previousCount + 1
+              : SP500_SYMBOLS.length
+          );
+
+          // Step 7: Update the time in the Last Update Time Indicator Box
+          setLastUpdateTime(currentUpdateTime);
+        } catch (stockError: any) {
+          // Exit cleanly if the request was cancelled by a timeframe switch or component unmount
+          if (stockError?.name === 'AbortError' || !isYTDTimeframeActive()) {
+            return;
+          }
+
+          // Step 5b: Record failed ticker for retry in the next 60-second sequence and log the array
+          if (!failedAPICallTickers.includes(symbol)) {
+            failedAPICallTickers.push(symbol);
+          }
+          console.warn(
+            `[YTD Sequence #${sequenceNumber}] API call failed for ${symbol}:`,
+            stockError?.message || stockError
+          );
+          console.log('failedAPICallTickers:', failedAPICallTickers);
+        }
+      }
+
+      // If all tickers completed in under 60 seconds, wait the remainder of the 60-second window
+      const elapsedTimeMs = Date.now() - sequenceStartTime;
+      if (elapsedTimeMs < SIXTY_SECONDS_MS && isYTDTimeframeActive()) {
+        await sleepWithAbort(SIXTY_SECONDS_MS - elapsedTimeMs);
+      }
+    }
+  }, []);
+
   // Handler function to switch timeframe and trigger appropriate logic
   const handleTimeframeChange = useCallback((timeframe: string) => {
     activeTimeframeRef.current = timeframe;
@@ -1485,12 +1780,14 @@ export default function StockBubbles() {
       runOneDayLogic(signal);
     } else if (timeframe === '1H') {
       runOneHourLogic(signal);
+    } else if (timeframe === 'YTD') {
+      runYTDLogic(signal);
     } else if (timeframe === 'ATH') {
       runATHLogic(signal);
     } else {
       fetchStockData(false, signal);
     }
-  }, [liveStockPricesAndPercentages, runOneWeekLogic, runOneDayLogic, runOneHourLogic, runATHLogic, fetchStockData]);
+  }, [liveStockPricesAndPercentages, runOneWeekLogic, runOneDayLogic, runOneHourLogic, runYTDLogic, runATHLogic, fetchStockData]);
 
   // Handle initial data load on component mount via Alpaca REST API
   // On initial load, 'Live' timeframe is selected by default: cancels any pending calls, clears canvas, then runs.
