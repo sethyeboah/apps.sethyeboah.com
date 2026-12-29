@@ -1163,7 +1163,7 @@ export default function StockBubbles() {
    *
    * Iterates through the stock list (SP500_SYMBOLS) in repeating 60-second sequences,
    * fetching the past 30 days of 1D bars from Alpaca to calculate each stock's
-   * percentage change from the close 7 days ago to the most recent 1-day close.
+   * percentage change from the opening price 7 days ago to the most recent 1-day close.
    *
    * Step-by-step lifecycle:
    *  1. End all existing and pending API calls (via AbortController signal from handleTimeframeChange).
@@ -1172,17 +1172,17 @@ export default function StockBubbles() {
    *  4. Inside, run a sequence loop that breaks after 60 seconds or when a new timeframe is selected.
    *  5. For each stock ticker in the sequence queue:
    *     a. Fetch 1D bars from 30 days ago to (now - 16 minutes) with adjustment=all, feed=sip, sort=desc, limit=30.
-   *        - currentPrice  = most recent 1-day close (dailyBars[0].c).
-   *        - lastWeekClose = close of the bar on or before 7 calendar days prior to the most recent bar
-   *                          (handles weekends and market holidays automatically).
+   *        - currentPrice = most recent 1-day close (dailyBars[0].c).
+   *        - lastWeekOpen = opening price (bar.o) of the bar on or before 7 calendar days prior
+   *                         to the most recent bar (handles weekends and market holidays automatically).
    *     b. On API/data failure: push ticker into failedAPICallTickers, log it to console, and continue to next stock.
-   *     c. Calculate percentageChangeFromLastToCurrent = ((currentPrice - lastWeekClose) / lastWeekClose) * 100.
-   *     d. Push { symbol, lastWeekClose, percentageChangeFromLastToCurrent } into OneWeekStockPricesAndPercentages.
+   *     c. Calculate percentageChangeFromLastWeeksOpenToCurrent = ((currentPrice - lastWeekOpen) / lastWeekOpen) * 100.
+   *     d. Push { symbol, lastWeekOpen, percentageChangeFromLastWeeksOpenToCurrent } into OneWeekStockPricesAndPercentages.
    *     e. Log OneWeekStockPricesAndPercentages to console.
-   *     f. Redraw the stock's bubble scaled by percentageChangeFromLastToCurrent.
+   *     f. Redraw the stock's bubble scaled by percentageChangeFromLastWeeksOpenToCurrent.
    *     g. Increment redrawnStockCount by 1 (capped at SP500_SYMBOLS.length).
-   *     h. Set the bubble's price to lastWeekClose.
-   *     i. Set the bubble's percentage change to percentageChangeFromLastToCurrent.
+   *     h. Set the bubble's price to lastWeekOpen.
+   *     i. Set the bubble's percentage change to percentageChangeFromLastWeeksOpenToCurrent.
    *     j. Update the lastUpdated timestamp for this stock in the stock details modal.
    *     k. Repeat until all tickers in the list are processed or 60 seconds elapse.
    *  6. In the next 60-second sequence, retry tickers in failedAPICallTickers first,
@@ -1263,11 +1263,11 @@ export default function StockBubbles() {
       // Reset failedAPICallTickers so this sequence records only failures from the current pass
       failedAPICallTickers = [];
 
-      // Collects { symbol, lastWeekClose, percentageChangeFromLastToCurrent } for this sequence
+      // Collects { symbol, lastWeekOpen, percentageChangeFromLastWeeksOpenToCurrent } for this sequence
       const OneWeekStockPricesAndPercentages: Array<{
         symbol: string;
-        lastWeekClose: number;
-        percentageChangeFromLastToCurrent: number;
+        lastWeekOpen: number;
+        percentageChangeFromLastWeeksOpenToCurrent: number;
       }> = [];
 
       let symbolIndex = 0;
@@ -1336,14 +1336,14 @@ export default function StockBubbles() {
           const mostRecentBar = dailyBars[0];
           const currentPrice: number = mostRecentBar.c;
 
-          // Find the closing price from 7 calendar days prior to the most recent bar
+          // Find the opening price from 7 calendar days prior to the most recent bar
           // (picks the latest trading bar on or before that timestamp to handle weekends/holidays)
           const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
           const mostRecentBarTimeMs = new Date(mostRecentBar.t).getTime();
           const sevenDaysAgoTargetMs = mostRecentBarTimeMs - SEVEN_DAYS_MS;
 
           const sevenDaysAgoBar = dailyBars.find(
-            (bar: { t: string; c: number }) =>
+            (bar: { t: string; o: number }) =>
               new Date(bar.t).getTime() <= sevenDaysAgoTargetMs
           );
 
@@ -1353,25 +1353,25 @@ export default function StockBubbles() {
             );
           }
 
-          const lastWeekClose: number = sevenDaysAgoBar.c;
+          const lastWeekOpen: number = sevenDaysAgoBar.o;
 
-          if (!Number.isFinite(currentPrice) || !Number.isFinite(lastWeekClose)) {
+          if (!Number.isFinite(currentPrice) || !Number.isFinite(lastWeekOpen)) {
             throw new Error(
-              `Invalid price data for ${symbol}: currentPrice=${currentPrice}, lastWeekClose=${lastWeekClose}`
+              `Invalid price data for ${symbol}: currentPrice=${currentPrice}, lastWeekOpen=${lastWeekOpen}`
             );
           }
 
-          // Step 5c: Calculate percentage change from lastWeekClose to currentPrice
-          const percentageChangeFromLastToCurrent: number =
-            lastWeekClose !== 0
-              ? ((currentPrice - lastWeekClose) / lastWeekClose) * 100
+          // Step 5c: Calculate percentage change from lastWeekOpen to currentPrice
+          const percentageChangeFromLastWeeksOpenToCurrent: number =
+            lastWeekOpen !== 0
+              ? ((currentPrice - lastWeekOpen) / lastWeekOpen) * 100
               : 0;
 
-          // Step 5d: Store symbol, lastWeekClose, and percentageChangeFromLastToCurrent
+          // Step 5d: Store symbol, lastWeekOpen, and percentageChangeFromLastWeeksOpenToCurrent
           OneWeekStockPricesAndPercentages.push({
             symbol,
-            lastWeekClose,
-            percentageChangeFromLastToCurrent,
+            lastWeekOpen,
+            percentageChangeFromLastWeeksOpenToCurrent,
           });
 
           // Step 5e: Print OneWeekStockPricesAndPercentages array to console
@@ -1383,18 +1383,18 @@ export default function StockBubbles() {
 
           const currentUpdateTime = new Date();
 
-          // Steps 5f, 5h, 5i, 5j: Redraw bubble for this stock scaled by percentageChangeFromLastToCurrent,
-          // set displayed price to lastWeekClose, set displayed percentage to percentageChangeFromLastToCurrent,
+          // Steps 5f, 5h, 5i, 5j: Redraw bubble for this stock scaled by percentageChangeFromLastWeeksOpenToCurrent,
+          // set displayed price to lastWeekOpen, set displayed percentage to percentageChangeFromLastWeeksOpenToCurrent,
           // and store the updated lastUpdated timestamp for this stock.
           setStocks((previousStocks) => {
             const updatedStockItem: Stock = {
               symbol,
               name: SYMBOL_NAMES[symbol] || symbol,
-              price: lastWeekClose,                      // Step 5h: bubble price = lastWeekClose
-              change: percentageChangeFromLastToCurrent, // Step 5i: bubble percentage = percentageChangeFromLastToCurrent
-              prevClose: lastWeekClose,
+              price: lastWeekOpen,                               // Step 5h: bubble price = lastWeekOpen
+              change: percentageChangeFromLastWeeksOpenToCurrent, // Step 5i: bubble percentage = percentageChangeFromLastWeeksOpenToCurrent
+              prevClose: lastWeekOpen,
               marketCap: 1000000000000,
-              lastUpdated: currentUpdateTime,            // Step 5j: modal lastUpdated timestamp
+              lastUpdated: currentUpdateTime,                    // Step 5j: modal lastUpdated timestamp
             };
 
             const existingStockIndex = previousStocks.findIndex(
@@ -1413,9 +1413,9 @@ export default function StockBubbles() {
             previousSelected && previousSelected.symbol === symbol
               ? {
                   ...previousSelected,
-                  price: lastWeekClose,
-                  change: percentageChangeFromLastToCurrent,
-                  prevClose: lastWeekClose,
+                  price: lastWeekOpen,
+                  change: percentageChangeFromLastWeeksOpenToCurrent,
+                  prevClose: lastWeekOpen,
                   lastUpdated: currentUpdateTime,
                 }
               : previousSelected
