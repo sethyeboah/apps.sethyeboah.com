@@ -1972,6 +1972,9 @@ export default function StockBubbles() {
         </div>
       </div>
 
+      {/* Single-Line Stocks News, Earnings & Insider Trading Ticker Bar (Under Header) */}
+      <StockNewsTickerBar onSelectSymbol={handleTickerSymbolSelect} />
+
       {/* Thin Progress Bar for Data Updates */}
       <div className="w-full h-0.5 bg-transparent overflow-hidden shrink-0">
         <div
@@ -2683,9 +2686,6 @@ export default function StockBubbles() {
         )}
         </div>
       </div>
-
-      {/* Single-Line Stocks News, Earnings & Insider Trading Ticker Bar (Below Bubbles Canvas) */}
-      <StockNewsTickerBar onSelectSymbol={handleTickerSymbolSelect} />
 
       {/* Mobile Footer with Timeframes */}
       <div id="mobile-timeframe-footer" className="md:hidden bg-black p-2 z-20 border-t border-gray-800 shrink-0">
