@@ -4,7 +4,12 @@ import { useEffect, useRef, useState, useMemo, useCallback } from 'react';
 import BubbleCanvas from '../components/BubbleCanvas';
 import HeatMapCanvas from '../components/HeatMapCanvas';
 import StockChart from '../components/StockChart';
-import StockNewsTickerBar from '../components/StockNewsTickerBar';
+import StockNewsTickerBar, {
+  CATEGORY_DISPLAY_LABELS,
+  UPCOMING_BADGE_LABEL,
+  UPCOMING_BADGE_STYLE,
+} from '../components/StockNewsTickerBar';
+import type { TickerFeedCategory, TickerFeedItem } from '../api/stock-ticker-feed/route';
 import { SYMBOL_NAMES, SP500_SYMBOLS, SECTOR_ETFS } from './stockSymbols';
 
 interface Stock {
@@ -41,6 +46,19 @@ export default function StockBubbles() {
   const [sectorsSearch, setSectorsSearch] = useState('');
   const [sectorsSort, setSectorsSort] = useState<'default' | 'performance' | 'name'>('performance');
   const [sectorsFilter, setSectorsFilter] = useState<'all' | 'gainers' | 'losers'>('all');
+
+  // Shared newsAndEvents array storing all accumulated news, upcoming earnings reports,
+  // and insider trading items pulled sequentially (1 per ticker, 10 tickers every 5 seconds).
+  const [newsAndEvents, setNewsAndEvents] = useState<TickerFeedItem[]>([]);
+  const [isNewsFeedLoading, setIsNewsFeedLoading] = useState<boolean>(true);
+  const [newsFeedErrorMessage, setNewsFeedErrorMessage] = useState<string | null>(null);
+  const [activeNewsPhase, setActiveNewsPhase] = useState<TickerFeedCategory>('news');
+  const [pulledNewsStockCount, setPulledNewsStockCount] = useState<number>(0);
+  const [newsCycleNumber, setNewsCycleNumber] = useState<number>(1);
+
+  // Side Navigation News Panel Filter States
+  const [newsPanelSearch, setNewsPanelSearch] = useState<string>('');
+  const [newsPanelCategoryFilter, setNewsPanelCategoryFilter] = useState<'all' | TickerFeedCategory>('all');
 
   const [isTimeframeMenuOpen, setIsTimeframeMenuOpen] = useState(false);
   // Default to 'Live' time frame when the app initially loads
@@ -1992,7 +2010,7 @@ export default function StockBubbles() {
     return map;
   }, [stocks]);
 
-  // Handler when a stock ticker is clicked in the news/earnings/insider ticker bar
+  // Handler when a stock ticker is clicked in the news/earnings/insider ticker bar or News side panel
   const handleTickerSymbolSelect = useCallback((symbol: string) => {
     const matchedStock = stocksMap.get(symbol);
     if (matchedStock) {
@@ -2001,6 +2019,201 @@ export default function StockBubbles() {
       setSearchTerm(symbol);
     }
   }, [stocksMap]);
+
+  /**
+   * Sequential 3-Phase Loader for `newsAndEvents` (Steps 1–10):
+   *  - Steps 1–3 (Phase 'news'):     Pull 1 news item per ticker for 10 tickers every 5s until all stocks are covered.
+   *  - Steps 4–6 (Phase 'earnings'): Pull 1 upcoming earnings report (up to coming week) per ticker for 10 tickers every 5s.
+   *  - Steps 7–9 (Phase 'insider'):  Pull 1 insider trading item per ticker for 10 tickers every 5s.
+   *  - Step 10:                      Repeat Steps 1–9 continuously for fresh updates across all stocks.
+   *
+   * Results are deduplicated/updated by item ID in `newsAndEvents` so both the Side Navigation
+   * News panel and StockNewsTickerBar always stay synced without duplicate entries.
+   */
+  useEffect(() => {
+    const NEWS_BATCH_SIZE = 10;
+    const NEWS_BATCH_INTERVAL_MS = 5 * 1000; // 5 seconds between each 10-ticker batch
+    const PHASE_SEQUENCE: TickerFeedCategory[] = ['news', 'earnings', 'insider'];
+    const totalStockCount = SP500_SYMBOLS.length;
+    const totalBatches = Math.ceil(totalStockCount / NEWS_BATCH_SIZE);
+
+    if (totalStockCount === 0) {
+      setIsNewsFeedLoading(false);
+      return;
+    }
+
+    const abortController = new AbortController();
+    const { signal } = abortController;
+
+    // Abort-aware sleep helper that cancels immediately when the component unmounts
+    const sleepWithAbort = (durationMs: number): Promise<void> =>
+      new Promise((resolve) => {
+        if (signal.aborted) {
+          resolve();
+          return;
+        }
+
+        const handleAbort = () => {
+          clearTimeout(timeoutId);
+          resolve();
+        };
+
+        const timeoutId = setTimeout(() => {
+          signal.removeEventListener('abort', handleAbort);
+          resolve();
+        }, durationMs);
+
+        signal.addEventListener('abort', handleAbort, { once: true });
+      });
+
+    const runNewsAndEventsCycle = async () => {
+      let cycleNumber = 1;
+
+      // Step 10: Continuously repeat Steps 1–9 to fetch fresh updates for all stocks
+      while (!signal.aborted) {
+        setNewsCycleNumber(cycleNumber);
+
+        for (const phaseCategory of PHASE_SEQUENCE) {
+          if (signal.aborted) return;
+
+          setActiveNewsPhase(phaseCategory);
+          setPulledNewsStockCount(0);
+
+          for (let batchIndex = 0; batchIndex < totalBatches; batchIndex++) {
+            if (signal.aborted) return;
+
+            const batchStartIndex = batchIndex * NEWS_BATCH_SIZE;
+            const batchEndIndex = Math.min(batchStartIndex + NEWS_BATCH_SIZE, totalStockCount);
+            const batchTickers = SP500_SYMBOLS.slice(batchStartIndex, batchEndIndex);
+
+            try {
+              console.log(
+                `[newsAndEvents] Cycle #${cycleNumber} | Phase: ${phaseCategory} | ` +
+                  `Batch ${batchIndex + 1}/${totalBatches} (stocks ${batchStartIndex + 1}-${batchEndIndex}):`,
+                batchTickers
+              );
+
+              const response = await fetch(
+                `/api/stock-ticker-feed?category=${phaseCategory}&batch=${batchIndex}`,
+                {
+                  cache: 'no-store',
+                  signal,
+                }
+              );
+
+              if (!response.ok) {
+                throw new Error(
+                  `Ticker feed (${phaseCategory}) failed with HTTP ${response.status}`
+                );
+              }
+
+              const data = await response.json();
+              if (signal.aborted) return;
+
+              const batchItems: TickerFeedItem[] = Array.isArray(data?.items) ? data.items : [];
+
+              // Merge into shared `newsAndEvents` array (updates existing IDs in place, appends new IDs)
+              setNewsAndEvents((previousItems) => {
+                const itemsById = new Map<string, TickerFeedItem>(
+                  previousItems.map((item) => [item.id, item])
+                );
+
+                for (const item of batchItems) {
+                  itemsById.set(item.id, item);
+                }
+
+                const updatedNewsAndEvents = Array.from(itemsById.values());
+
+                console.log(
+                  `[newsAndEvents] Cycle #${cycleNumber} | Phase: ${phaseCategory} | ` +
+                    `Received ${batchItems.length} item(s) | Total stored: ${updatedNewsAndEvents.length}`,
+                  updatedNewsAndEvents
+                );
+
+                return updatedNewsAndEvents;
+              });
+
+              setNewsFeedErrorMessage(null);
+            } catch (error: unknown) {
+              if (error instanceof Error && error.name === 'AbortError') return;
+              console.error(
+                `[newsAndEvents] Cycle #${cycleNumber} | Phase: ${phaseCategory} | ` +
+                  `Batch ${batchIndex + 1}/${totalBatches} failed:`,
+                error
+              );
+              setNewsFeedErrorMessage((prev) => prev || 'Unable to load some stock news batches.');
+            } finally {
+              if (!signal.aborted) {
+                setPulledNewsStockCount(batchEndIndex);
+                setIsNewsFeedLoading(false);
+              }
+            }
+
+            // Wait 5 seconds before fetching the next 10-ticker batch (or transitioning to next phase/cycle)
+            await sleepWithAbort(NEWS_BATCH_INTERVAL_MS);
+          }
+        }
+
+        cycleNumber += 1;
+      }
+    };
+
+    runNewsAndEventsCycle();
+
+    return () => {
+      abortController.abort();
+    };
+  }, []);
+  // Fast lookup set of all stock tickers in the main stocks list (SP500_SYMBOLS)
+  const sp500SymbolSet = useMemo(() => new Set<string>(SP500_SYMBOLS), []);
+
+  // Restrict News side panel items strictly to stocks present in the stocks list
+  const stocksListNewsFeedItems = useMemo(() => {
+    return newsAndEvents.filter((item) => sp500SymbolSet.has(item.symbol));
+  }, [newsAndEvents, sp500SymbolSet]);
+
+  // Count of items per category for quick badges inside the News side panel filter tabs
+  const newsPanelCategoryCounts = useMemo(() => {
+    const counts = {
+      all: stocksListNewsFeedItems.length,
+      news: 0,
+      earnings: 0,
+      insider: 0,
+    };
+    for (const item of stocksListNewsFeedItems) {
+      counts[item.category] += 1;
+    }
+    return counts;
+  }, [stocksListNewsFeedItems]);
+
+  // Filtered list of News side panel items matching the selected category tab and search query
+  const displayedNewsPanelItems = useMemo(() => {
+    const normalizedQuery = newsPanelSearch.toLowerCase().trim();
+
+    return stocksListNewsFeedItems.filter((item) => {
+      if (newsPanelCategoryFilter !== 'all' && item.category !== newsPanelCategoryFilter) {
+        return false;
+      }
+
+      if (!normalizedQuery) {
+        return true;
+      }
+
+      return (
+        item.symbol.toLowerCase().includes(normalizedQuery) ||
+        item.companyName.toLowerCase().includes(normalizedQuery) ||
+        item.headline.toLowerCase().includes(normalizedQuery) ||
+        item.source.toLowerCase().includes(normalizedQuery)
+      );
+    });
+  }, [stocksListNewsFeedItems, newsPanelCategoryFilter, newsPanelSearch]);
+
+  // Consistent visual styling for category badges inside the News side panel
+  const newsCategoryBadgeClasses: Record<TickerFeedCategory, string> = {
+    news: 'border-white text-white bg-black',
+    earnings: 'border-sky-400 text-sky-300 bg-sky-950/50',
+    insider: 'border-violet-400 text-violet-300 bg-violet-950/50',
+  };
 
   // Filter and Search logic for the market list
   const filteredListSymbols = useMemo(() => {
@@ -2270,7 +2483,12 @@ export default function StockBubbles() {
       </div>
 
       {/* Single-Line Stocks News, Earnings & Insider Trading Ticker Bar (Under Header) */}
-      <StockNewsTickerBar onSelectSymbol={handleTickerSymbolSelect} />
+      <StockNewsTickerBar
+        items={newsAndEvents}
+        isLoading={isNewsFeedLoading}
+        errorMessage={newsFeedErrorMessage}
+        onSelectSymbol={handleTickerSymbolSelect}
+      />
 
       {/* Thin Progress Bar for Data Updates */}
       <div className="w-full h-0.5 bg-transparent overflow-hidden shrink-0">
@@ -2629,27 +2847,281 @@ export default function StockBubbles() {
               </div>
             )}
 
-            {/* NEWS PANEL (Placeholder) */}
+            {/* NEWS PANEL: Displays all news, earnings reports, and insider trading items from the ticker bar */}
             {activeMenu === 'news' && (
-              <div id="news-container" className="flex flex-col h-full p-4">
-                <div className="flex items-center justify-between pb-3 border-b border-gray-800">
-                  <h2 className="text-base font-medium text-white">Market News</h2>
+              <section
+                id="news-container"
+                aria-label="Market News, Earnings Reports, and Insider Trading"
+                className="flex flex-col h-full overflow-hidden"
+              >
+                {/* News Panel Header */}
+                <header
+                  id="news-panel-header"
+                  className="p-4 border-b border-gray-800 flex items-center justify-between shrink-0"
+                >
+                  <div className="flex items-center gap-2.5">
+                    {/* News Icon */}
+                    <div className="p-2 bg-gray-900 border border-gray-700 rounded-lg text-white">
+                      <svg
+                        className="w-5 h-5"
+                        fill="none"
+                        stroke="currentColor"
+                        viewBox="0 0 24 24"
+                        strokeWidth="1.8"
+                        aria-hidden="true"
+                      >
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          d="M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z"
+                        />
+                      </svg>
+                    </div>
+                    <div>
+                      <h2 id="news-panel-title" className="text-base font-semibold text-white leading-tight">
+                        Market News
+                      </h2>
+                      <p id="news-panel-subtitle" className="text-[11px] text-gray-400">
+                        Cycle {newsCycleNumber} • {CATEGORY_DISPLAY_LABELS[activeNewsPhase]} ({pulledNewsStockCount}/{SP500_SYMBOLS.length} stocks)
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Close News Panel Button */}
                   <button
                     id="close-news-panel-button"
                     type="button"
                     onClick={() => setActiveMenu(null)}
-                    className="text-gray-400 hover:text-white p-1 rounded-lg hover:bg-gray-800 transition-colors"
+                    className="text-gray-400 hover:text-white p-1.5 rounded-lg hover:bg-gray-800 transition-colors"
                     aria-label="Close News Panel"
+                    title="Close panel"
                   >
-                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
                     </svg>
                   </button>
+                </header>
+
+                {/* News Panel Search & Category Filter Controls */}
+                <div
+                  id="news-panel-controls-bar"
+                  className="p-3 border-b border-gray-800/80 flex flex-col gap-2.5 shrink-0 bg-black/30"
+                >
+                  {/* Search Input: Filter by ticker, company name, headline, or source */}
+                  <div className="relative">
+                    <input
+                      id="news-panel-search-input"
+                      type="text"
+                      placeholder="Filter ticker, company, or headline..."
+                      value={newsPanelSearch}
+                      onChange={(e) => setNewsPanelSearch(e.target.value)}
+                      className="w-full bg-gray-900/90 text-white text-xs border border-gray-700/80 rounded-lg py-1.5 pl-8 pr-7 focus:outline-none focus:border-white/40 transition-colors"
+                      aria-label="Filter news items"
+                    />
+                    <svg
+                      className="w-4 h-4 text-gray-500 absolute left-2.5 top-2"
+                      fill="none"
+                      stroke="currentColor"
+                      viewBox="0 0 24 24"
+                      aria-hidden="true"
+                    >
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth="2"
+                        d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
+                      />
+                    </svg>
+                    {newsPanelSearch && (
+                      <button
+                        id="news-panel-clear-search-button"
+                        type="button"
+                        onClick={() => setNewsPanelSearch('')}
+                        className="absolute right-2.5 top-2 text-gray-500 hover:text-white"
+                        aria-label="Clear news search"
+                      >
+                        <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
+                        </svg>
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Category Filter Tabs: All, News, Earnings, Insider */}
+                  <div
+                    id="news-panel-filter-tabs"
+                    role="tablist"
+                    aria-label="Filter feed by category"
+                    className="grid grid-cols-4 gap-1 bg-gray-900/60 p-0.5 rounded-md border border-gray-800"
+                  >
+                    {(
+                      [
+                        { key: 'all', label: 'All' },
+                        { key: 'news', label: 'News' },
+                        { key: 'earnings', label: 'Earnings' },
+                        { key: 'insider', label: 'Insider' },
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={tab.key}
+                        id={`news-panel-filter-${tab.key}`}
+                        type="button"
+                        role="tab"
+                        aria-selected={newsPanelCategoryFilter === tab.key}
+                        onClick={() => setNewsPanelCategoryFilter(tab.key)}
+                        className={`px-1.5 py-1 rounded text-[10px] transition-colors uppercase tracking-wider flex items-center justify-center gap-1 ${
+                          newsPanelCategoryFilter === tab.key
+                            ? 'bg-gray-800 text-white font-semibold shadow-sm'
+                            : 'text-gray-400 hover:text-white'
+                        }`}
+                      >
+                        <span>{tab.label}</span>
+                        <span className="text-[9px] font-mono text-gray-400">
+                          {newsPanelCategoryCounts[tab.key]}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <div className="flex-1 flex items-center justify-center text-center p-6 text-gray-500 text-sm">
-                  Market news and headlines feature coming soon.
+
+                {/* Scrollable Feed Items List */}
+                <div
+                  id="news-panel-list-container"
+                  className="flex-1 overflow-y-auto custom-scrollbar p-3 space-y-2.5"
+                >
+                  {/* Loading State */}
+                  {isNewsFeedLoading && stocksListNewsFeedItems.length === 0 && (
+                    <div
+                      id="news-panel-loading-state"
+                      className="py-12 text-center text-gray-400 text-xs animate-pulse"
+                    >
+                      Loading stock news, earnings reports, and insider trading feed...
+                    </div>
+                  )}
+
+                  {/* Error / Empty State */}
+                  {!isNewsFeedLoading && displayedNewsPanelItems.length === 0 && (
+                    <div
+                      id="news-panel-empty-state"
+                      className="py-12 text-center text-gray-500 text-xs px-4"
+                    >
+                      {stocksListNewsFeedItems.length === 0
+                        ? newsFeedErrorMessage || 'No stock news, earnings reports, or insider trading updates available right now.'
+                        : `No items match ${newsPanelSearch ? `"${newsPanelSearch}"` : `the "${newsPanelCategoryFilter}" filter`}.`}
+                    </div>
+                  )}
+
+                  {/* Render Each Feed Item with Category, Upcoming (if applicable), and Related Stock Ticker Badges */}
+                  {displayedNewsPanelItems.map((feedItem) => {
+                    const categoryLabel = CATEGORY_DISPLAY_LABELS[feedItem.category];
+                    const categoryBadgeStyle = newsCategoryBadgeClasses[feedItem.category];
+                    const showUpcomingBadge = feedItem.isUpcoming === true;
+
+                    return (
+                      <article
+                        key={feedItem.id}
+                        id={`news-panel-item-${feedItem.id}`}
+                        data-feed-category={feedItem.category}
+                        data-stock-symbol={feedItem.symbol}
+                        data-is-upcoming={showUpcomingBadge ? 'true' : 'false'}
+                        className="p-3 rounded-lg bg-gray-900/60 border border-gray-800 hover:border-gray-700 hover:bg-gray-900/90 transition-colors"
+                      >
+                        {/* Badges Row: Category Badge + Optional Upcoming Badge + Related Stock Ticker Badge */}
+                        <div className="flex flex-wrap items-center gap-1.5 mb-2">
+                          {/* Category Badge: NEWS / EARNINGS / INSIDER */}
+                          <span
+                            data-element="news-panel-category-badge"
+                            className={`px-2 py-0.5 border text-[10px] font-semibold tracking-wider uppercase ${categoryBadgeStyle}`}
+                          >
+                            {categoryLabel}
+                          </span>
+
+                          {/* Upcoming Earnings Badge (only shown when isUpcoming is true) */}
+                          {showUpcomingBadge && (
+                            <span
+                              data-element="news-panel-upcoming-badge"
+                              className={`px-2 py-0.5 border text-[10px] font-semibold tracking-wider uppercase ${UPCOMING_BADGE_STYLE}`}
+                              title="Upcoming earnings event"
+                            >
+                              {UPCOMING_BADGE_LABEL}
+                            </span>
+                          )}
+
+                          {/* Related Stock Ticker Badge (clickable to open the stock's detail modal) */}
+                          <button
+                            type="button"
+                            data-element="news-panel-ticker-badge"
+                            onClick={() => handleTickerSymbolSelect(feedItem.symbol)}
+                            className="px-2 py-0.5 border border-white font-mono text-[10px] font-bold tracking-wider text-white bg-black hover:bg-white hover:text-black transition-colors cursor-pointer"
+                            title={`View ${feedItem.companyName} (${feedItem.symbol}) details`}
+                          >
+                            {feedItem.symbol}
+                          </button>
+
+                          {/* Company Name */}
+                          <span className="text-[11px] text-gray-400 truncate max-w-[160px]" title={feedItem.companyName}>
+                            {feedItem.companyName}
+                          </span>
+                        </div>
+
+                        {/* Headline / Report Summary */}
+                        {feedItem.url ? (
+                          <a
+                            href={feedItem.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            data-element="news-panel-headline-link"
+                            className="block text-xs sm:text-[13px] text-white leading-snug hover:underline"
+                          >
+                            {feedItem.headline}
+                          </a>
+                        ) : (
+                          <p
+                            data-element="news-panel-headline-text"
+                            className="text-xs sm:text-[13px] text-white leading-snug"
+                          >
+                            {feedItem.headline}
+                          </p>
+                        )}
+
+                        {/* Source & Date Metadata Row */}
+                        <div className="mt-2 flex items-center justify-between gap-2 text-[10px] text-gray-500">
+                          <span data-element="news-panel-source" className="truncate">
+                            {feedItem.source}
+                          </span>
+                          {feedItem.dateLabel && (
+                            <span
+                              data-element="news-panel-date"
+                              className="font-mono text-gray-400 shrink-0"
+                            >
+                              {feedItem.dateLabel}
+                            </span>
+                          )}
+                        </div>
+                      </article>
+                    );
+                  })}
                 </div>
-              </div>
+
+                {/* News Panel Footer */}
+                <footer
+                  id="news-panel-footer"
+                  className="p-2.5 border-t border-gray-800/80 bg-black/40 text-[10px] text-gray-500 flex justify-between items-center shrink-0"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <span
+                      className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      Phase: {CATEGORY_DISPLAY_LABELS[activeNewsPhase]} • {pulledNewsStockCount}/{SP500_SYMBOLS.length} stocks (5s)
+                    </span>
+                  </span>
+                  <span className="font-mono text-gray-400">
+                    Showing {displayedNewsPanelItems.length} of {stocksListNewsFeedItems.length}
+                  </span>
+                </footer>
+              </section>
             )}
           </div>
         )}

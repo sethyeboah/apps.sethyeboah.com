@@ -1,12 +1,25 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { TickerFeedCategory, TickerFeedItem } from '@/app/api/stock-ticker-feed/route';
 
 /**
  * Props accepted by the StockNewsTickerBar component.
  */
 interface StockNewsTickerBarProps {
+  /**
+   * Shared newsAndEvents array managed by the parent page so both the scrolling ticker bar
+   * and the Side Navigation News panel display the exact same accumulated items.
+   */
+  items: TickerFeedItem[];
+  /**
+   * True while the initial batch of 10 stock tickers is being fetched.
+   */
+  isLoading: boolean;
+  /**
+   * Error message to display when no items are loaded yet and a fetch fails.
+   */
+  errorMessage?: string | null;
   /**
    * Optional callback invoked when the user clicks a stock ticker rectangle in the bar
    * so the parent page can highlight or open that stock's detail modal.
@@ -15,9 +28,10 @@ interface StockNewsTickerBarProps {
 }
 
 /**
- * Human-readable labels for each alternating news type shown inside the white rectangle badge.
+ * Human-readable labels for each alternating news type shown inside the rectangle badge.
+ * Exported so the Side Navigation News panel displays identical badge labels.
  */
-const CATEGORY_DISPLAY_LABELS: Record<TickerFeedCategory, string> = {
+export const CATEGORY_DISPLAY_LABELS: Record<TickerFeedCategory, string> = {
   news: 'NEWS',
   earnings: 'EARNINGS',
   insider: 'INSIDER',
@@ -26,40 +40,34 @@ const CATEGORY_DISPLAY_LABELS: Record<TickerFeedCategory, string> = {
 /**
  * Badge label for upcoming (future-dated) earnings events.
  */
-const UPCOMING_BADGE_LABEL = 'UPCOMING';
+export const UPCOMING_BADGE_LABEL = 'UPCOMING';
 
 /**
  * Color scheme for the upcoming badge - distinct amber/orange to stand out from category badges.
  */
-const UPCOMING_BADGE_STYLE = 'bg-amber-500 text-black border-amber-500';
+export const UPCOMING_BADGE_STYLE = 'bg-amber-500 text-black border-amber-500';
 
 // Scrolling speed in pixels per second (from right to left)
 const SCROLL_SPEED_PIXELS_PER_SECOND = 50;
 
-// How often (in milliseconds) to fetch fresh financial information for the stocks list
-const FEED_REFRESH_INTERVAL_MS = 60_000;
-
 /**
  * StockNewsTickerBar
  *
- * Single-line horizontal ticker bar rendered below the bubbles canvas (at bottom of page).
- * - Fetches live news, earnings reports, and insider trading news for stocks in the stocks list.
- * - Strictly alternates items across: News -> Earnings -> Insider -> News -> Earnings -> Insider.
+ * Single-line horizontal ticker bar rendered under the Alpha Bubbles header.
+ * - Displays the shared `newsAndEvents` array passed in from the parent page
+ *   (loaded in sequential phases of 10 stock tickers every 5 seconds: news -> upcoming earnings -> insider).
  * - Uses white text across all elements, white rectangle borders around news types and stock tickers,
- *   and generous spacing between each news item for easy reading.
+ *   an amber UPCOMING badge for upcoming earnings, and generous spacing between items.
  * - Endlessly scrolls text from right to left using requestAnimationFrame and a duplicated track.
  * - Pauses smoothly on mouse hover so users can read or click any ticker or headline.
  */
-export default function StockNewsTickerBar({ onSelectSymbol }: StockNewsTickerBarProps) {
-  // Alternating list of financial feed items shown in the bar
-  const [tickerFeedItems, setTickerFeedItems] = useState<TickerFeedItem[]>([]);
-  const [isLoadingFeed, setIsLoadingFeed] = useState<boolean>(true);
-  const [feedErrorMessage, setFeedErrorMessage] = useState<string | null>(null);
+export default function StockNewsTickerBar({
+  items: newsAndEvents,
+  isLoading: isLoadingFeed,
+  errorMessage: feedErrorMessage = null,
+  onSelectSymbol,
+}: StockNewsTickerBarProps) {
   const [isHoverPaused, setIsHoverPaused] = useState<boolean>(false);
-
-  // Batch counter incremented on each auto-refresh to cycle through all stocks in the list
-  const refreshBatchIndexRef = useRef<number>(0);
-  const hasLoadedItemsRef = useRef<boolean>(false);
 
   // DOM and animation refs for smooth, endless right-to-left scrolling
   const scrollTrackRef = useRef<HTMLDivElement>(null);
@@ -73,70 +81,12 @@ export default function StockNewsTickerBar({ onSelectSymbol }: StockNewsTickerBa
   }, [isHoverPaused]);
 
   /**
-   * Fetch alternating news, earnings reports, and insider trading items from our API route.
-   */
-  const fetchTickerFeed = useCallback(async (signal?: AbortSignal) => {
-    try {
-      const currentBatch = refreshBatchIndexRef.current;
-      const response = await fetch(`/api/stock-ticker-feed?batch=${currentBatch}`, {
-        cache: 'no-store',
-        signal,
-      });
-
-      if (!response.ok) {
-        throw new Error(`Ticker feed request failed with HTTP ${response.status}`);
-      }
-
-      const data = await response.json();
-      if (signal?.aborted) return;
-
-      const receivedItems: TickerFeedItem[] = Array.isArray(data?.items) ? data.items : [];
-      if (receivedItems.length > 0) {
-        hasLoadedItemsRef.current = true;
-        setTickerFeedItems(receivedItems);
-        setFeedErrorMessage(null);
-      } else if (!hasLoadedItemsRef.current) {
-        setFeedErrorMessage('No recent financial feeds available right now.');
-      }
-
-      // Advance batch index so the next refresh pulls financial updates for the next group of stocks
-      refreshBatchIndexRef.current += 1;
-    } catch (error: unknown) {
-      if (error instanceof Error && error.name === 'AbortError') return;
-      console.error('[StockNewsTickerBar] Failed to load ticker feed:', error);
-      setFeedErrorMessage((prev) => prev || 'Unable to load live stock news feed.');
-    } finally {
-      if (!signal?.aborted) {
-        setIsLoadingFeed(false);
-      }
-    }
-  }, []);
-
-  /**
-   * Initial fetch on mount + recurring 60-second refresh for new financial information.
-   */
-  useEffect(() => {
-    const abortController = new AbortController();
-
-    fetchTickerFeed(abortController.signal);
-
-    const refreshIntervalId = setInterval(() => {
-      fetchTickerFeed(abortController.signal);
-    }, FEED_REFRESH_INTERVAL_MS);
-
-    return () => {
-      abortController.abort();
-      clearInterval(refreshIntervalId);
-    };
-  }, [fetchTickerFeed]);
-
-  /**
    * Endless right-to-left scroll animation loop.
    * Translates the track left by `SCROLL_SPEED_PIXELS_PER_SECOND` and wraps seamlessly
    * whenever the scroll offset reaches the exact width of the primary item sequence.
    */
   useEffect(() => {
-    if (tickerFeedItems.length === 0) return;
+    if (newsAndEvents.length === 0) return;
 
     let animationFrameId = 0;
     let previousFrameTime = performance.now();
@@ -172,7 +122,7 @@ export default function StockNewsTickerBar({ onSelectSymbol }: StockNewsTickerBa
     return () => {
       window.cancelAnimationFrame(animationFrameId);
     };
-  }, [tickerFeedItems]);
+  }, [newsAndEvents]);
 
   /**
    * Renders one complete ticker news entry:
@@ -266,7 +216,7 @@ export default function StockNewsTickerBar({ onSelectSymbol }: StockNewsTickerBa
         className="relative flex-1 h-full overflow-hidden flex items-center"
       >
         {/* Loading State (white text) */}
-        {isLoadingFeed && tickerFeedItems.length === 0 && (
+        {isLoadingFeed && newsAndEvents.length === 0 && (
           <div
             id="ticker-loading-message"
             className="px-4 text-sm text-white whitespace-nowrap animate-pulse"
@@ -276,17 +226,17 @@ export default function StockNewsTickerBar({ onSelectSymbol }: StockNewsTickerBa
         )}
 
         {/* Error / Empty State (white text) */}
-        {!isLoadingFeed && tickerFeedItems.length === 0 && feedErrorMessage && (
+        {!isLoadingFeed && newsAndEvents.length === 0 && (
           <div
             id="ticker-error-message"
             className="px-4 text-sm text-white whitespace-nowrap"
           >
-            {feedErrorMessage}
+            {feedErrorMessage || 'No stock news, earnings reports, or insider trading updates yet.'}
           </div>
         )}
 
         {/* Endless Right-to-Left Scrolling Track (Primary + Duplicate Sequence) */}
-        {tickerFeedItems.length > 0 && (
+        {newsAndEvents.length > 0 && (
           <div
             id="ticker-scroll-track"
             ref={scrollTrackRef}
@@ -298,7 +248,7 @@ export default function StockNewsTickerBar({ onSelectSymbol }: StockNewsTickerBa
               ref={primarySequenceRef}
               className="flex items-center shrink-0"
             >
-              {tickerFeedItems.map((item) => renderTickerFeedItem(item, 'primary'))}
+              {newsAndEvents.map((item) => renderTickerFeedItem(item, 'primary'))}
             </div>
 
             {/* Duplicate Feed Sequence for Seamless Infinite Loop */}
@@ -307,7 +257,7 @@ export default function StockNewsTickerBar({ onSelectSymbol }: StockNewsTickerBa
               aria-hidden="true"
               className="flex items-center shrink-0"
             >
-              {tickerFeedItems.map((item) => renderTickerFeedItem(item, 'duplicate'))}
+              {newsAndEvents.map((item) => renderTickerFeedItem(item, 'duplicate'))}
             </div>
           </div>
         )}
